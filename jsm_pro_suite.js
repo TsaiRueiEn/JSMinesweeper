@@ -1,12 +1,8 @@
-/**
- * ============================================================================
- * JSMinesweeper Pro Suite (GitHub Pages 專用最終版)
- * 版本號：2026.12.22-2346
-// ... existing code ...
 (function () {
   "use strict";
 
-  const SUITE_VERSION = "2026.12.22-2346";
+  // JSMinesweeper Pro Suite (GitHub Pages) | Version: 2026.12.23-0001
+  const SUITE_VERSION = "2026.12.23-0Q001";Q
 
   if (window.__JSM_PRO_SUITE_V2__) return;
   window.__JSM_PRO_SUITE_V2__ = true;

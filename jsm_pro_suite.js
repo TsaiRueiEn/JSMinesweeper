@@ -393,8 +393,10 @@
     },
 
     getBoardObject() {
-      return probeGlobal("board") || probeGlobal("gameBoard") || probeGlobal("theBoard") || null;
+      return probeGlobal("board") || probeGlobal("analysisBoard") || probeGlobal("gameBoard") || probeGlobal("theBoard") || null;
     },
+
+    lastSyncError: "",
 
     getStatusText() {
       const parts = [];
@@ -511,26 +513,38 @@
     },
 
     triggerAnalyse() {
+      this.lastSyncError = "";
       const fn = probeGlobal("doAnalysis") || probeGlobal("runAnalysis");
       if (typeof fn === "function") {
-        try { fn(); return true; } catch (_) {}
+        try {
+          fn();
+          return true;
+        } catch (err) {
+          this.lastSyncError = "doAnalysis 執行錯誤: " + (err && err.message ? err.message : err);
+        }
       }
       if (this.controls.btnAnalyse) {
+        if (this.controls.btnAnalyse.disabled) {
+          this.lastSyncError = "原版 Analyse 按鈕目前為停用狀態（盤面可能尚未通過合法檢查）";
+          return false;
+        }
         return fireClick(this.controls.btnAnalyse);
       }
+      this.lastSyncError = "找不到原版 doAnalysis 函式或 Analyse 按鈕";
       return false;
     },
 
     readTile(t) {
       if (!t) return { covered: true, flagged: false, value: 0, bomb: false, exploded: false, prob: null, dead: false };
       const covered = typeof t.isCovered === "function" ? !!t.isCovered()
-        : (typeof t.covered === "boolean" ? t.covered : !t.revealed);
+        : (typeof t.is_covered === "boolean" ? t.is_covered
+          : (typeof t.covered === "boolean" ? t.covered : !t.revealed));
       const flagged = typeof t.isFlagged === "function" ? !!t.isFlagged()
-        : !!(t.flagged || t.flag);
+        : !!(t.is_flagged || t.flagged || t.flag);
       const value = typeof t.getValue === "function" ? Number(t.getValue())
         : (typeof t.value === "number" ? t.value : 0);
       const bomb = typeof t.isBomb === "function" ? !!t.isBomb()
-        : !!(t.bomb || t.isMine || t.mine);
+        : !!(t.is_bomb || t.bomb || t.isMine || t.mine);
       const exploded = typeof t.isExploded === "function" ? !!t.isExploded()
         : !!(t.exploded || t.blasted || t.boom || (bomb && !covered && !flagged));
       const prob = typeof t.probability === "number" ? t.probability
@@ -801,97 +815,97 @@
       const bNow = this.getBoardObject();
       if (!bNow || bNow.width !== cols || bNow.height !== rows) {
         return {
-          ok: false,
-          reason: `左側原版盤面為 ${bNow ? bNow.width + "×" + bNow.height : "未知"}，請先在左側切換至 ${cols}×${rows}`,
-          anomalies: new Set(),
-        };
-      }
-
-      // 局部容錯預檢：找出與相鄰旗幟/未開格明顯矛盾的數字格，避免整盤無法通過原版 Analyser 合法性檢查
-      const workGrid = grid.map((r) => r.slice());
-      const anomalies = new Set();
-      if (tolerant) {
-        for (let y = 0; y < rows; y++) {
-          for (let x = 0; x < cols; x++) {
-            const ch = workGrid[y][x];
-            if (ch === "H" || ch === "F") continue;
-            const val = parseInt(ch, 10);
-            if (isNaN(val)) continue;
-            let adjF = 0, adjH = 0;
-            for (let dy = -1; dy <= 1; dy++) {
-              for (let dx = -1; dx <= 1; dx++) {
-                if (!dx && !dy) continue;
-                const nx = x + dx, ny = y + dy;
-                if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) continue;
-                if (workGrid[ny][nx] === "F") adjF++;
-                else if (workGrid[ny][nx] === "H") adjH++;
-              }
-            }
-            if (val < adjF || val > adjF + adjH) {
-              anomalies.add(`${x},${y}`);
-            }
-          }
-        }
-        // 將局部異常格暫時調整為最接近合法下限值，不破壞其餘 99% 區域的原版精確分析
-        for (const key of anomalies) {
-          const [x, y] = key.split(",").map(Number);
-          let adjF = 0;
-          for (let dy = -1; dy <= 1; dy++) {
-            for (let dx = -1; dx <= 1; dx++) {
-              if (!dx && !dy) continue;
-              const nx = x + dx, ny = y + dy;
-              if (nx >= 0 && nx < cols && ny >= 0 && ny < rows && workGrid[ny][nx] === "F") adjF++;
-            }
-          }
-          workGrid[y][x] = String(adjF);
-        }
-      }
-
-      // 直接覆寫底層 Tile 屬性（避開原版手動插旗自動 +1 鄰近數字的陷阱）
+      // 直接覆寫底層 Tile 屬性（完整相容原版 JSMinesweeper Tile 的 toggleFlag / setValueOnly / is_covered）
       let flagCount = 0;
+      let writtenTiles = 0;
       for (let y = 0; y < rows; y++) {
         for (let x = 0; x < cols; x++) {
           const cell = workGrid[y][x];
           const t = typeof bNow.getTileXY === "function" ? bNow.getTileXY(x, y)
             : (Array.isArray(bNow.tiles) ? bNow.tiles[y * cols + x] : null);
           if (!t) continue;
+          writtenTiles++;
+
+          // 先統一清除舊旗幟狀態，避免原版 toggleFlag / 相鄰加減干擾
+          if (typeof t.isFlagged === "function" && typeof t.toggleFlag === "function") {
+            if (t.isFlagged()) t.toggleFlag();
+          } else if (typeof t.setFlagged === "function") {
+            t.setFlagged(false);
+          } else {
+            if ("is_flagged" in t) t.is_flagged = false;
+            t.flagged = false;
+            t.flag = false;
+          }
 
           if (cell === "H") {
             if (typeof t.setCovered === "function") t.setCovered(true);
-            else t.covered = true;
-            if (typeof t.setFlagged === "function") t.setFlagged(false);
-            else { t.flagged = false; t.flag = false; }
-            if (typeof t.setValue === "function") t.setValue(0);
+            else {
+              if ("is_covered" in t) t.is_covered = true;
+              t.covered = true;
+            }
+            if (typeof t.setValueOnly === "function") t.setValueOnly(0);
+            else if (typeof t.setValue === "function") t.setValue(0);
             else t.value = 0;
           } else if (cell === "F") {
             flagCount++;
             if (typeof t.setCovered === "function") t.setCovered(true);
-            else t.covered = true;
-            if (typeof t.setFlagged === "function") t.setFlagged(true);
-            else { t.flagged = true; t.flag = true; }
+            else {
+              if ("is_covered" in t) t.is_covered = true;
+              t.covered = true;
+            }
+            if (typeof t.toggleFlag === "function") t.toggleFlag();
+            else if (typeof t.setFlagged === "function") t.setFlagged(true);
+            else {
+              if ("is_flagged" in t) t.is_flagged = true;
+              t.flagged = true;
+              t.flag = true;
+            }
           } else {
             const val = parseInt(cell, 10) || 0;
-            if (typeof t.setFlagged === "function") t.setFlagged(false);
-            else { t.flagged = false; t.flag = false; }
             if (typeof t.setCovered === "function") t.setCovered(false);
-            else t.covered = false;
-            if (typeof t.setValue === "function") t.setValue(val);
+            else {
+              if ("is_covered" in t) t.is_covered = false;
+              t.covered = false;
+            }
+            if (typeof t.setValueOnly === "function") t.setValueOnly(val);
+            else if (typeof t.setValue === "function") t.setValue(val);
             else t.value = val;
           }
         }
       }
 
+      const minesLeft = Math.max(0, totalMines - flagCount);
       if ("num_bombs" in bNow) bNow.num_bombs = totalMines;
       if ("mines" in bNow) bNow.mines = totalMines;
-      if ("bombs_left" in bNow) bNow.bombs_left = Math.max(0, totalMines - flagCount);
-      if ("minesLeft" in bNow) bNow.minesLeft = Math.max(0, totalMines - flagCount);
+      if ("bombs_left" in bNow) bNow.bombs_left = minesLeft;
+      if ("minesLeft" in bNow) bNow.minesLeft = minesLeft;
 
-      const renderFn = probeGlobal("renderTiles") || probeGlobal("drawBoard") || probeGlobal("render");
-      if (typeof renderFn === "function") {
-        try { renderFn(); } catch (_) {}
+      // 呼叫原版剩餘雷數更新函式，確保原版 Analyser 合法性檢查與按鈕狀態同步更新
+      const updMineFn = probeGlobal("updateMineCount");
+      if (typeof updMineFn === "function") {
+        try { updMineFn(minesLeft); } catch (_) {}
       }
-      this.triggerAnalyse();
-      return { ok: true, flagCount, anomalies };
+
+      // 修正：原版 renderTiles 必須傳入 bNow.tiles 才會真正重繪左側畫布
+      const renderTilesFn = probeGlobal("renderTiles");
+      if (typeof renderTilesFn === "function") {
+        try {
+          renderTilesFn(bNow.tiles || []);
+        } catch (err) {
+          this.lastSyncError = "renderTiles 錯誤: " + (err && err.message ? err.message : err);
+        }
+      } else {
+        const fallbackRender = probeGlobal("drawBoard") || probeGlobal("render");
+        if (typeof fallbackRender === "function") {
+          try { fallbackRender(); } catch (_) {}
+        }
+      }
+
+      const analysed = this.triggerAnalyse();
+      if (!analysed && this.lastSyncError) {
+        return { ok: false, reason: this.lastSyncError, flagCount, anomalies, writtenTiles };
+      }
+      return { ok: true, flagCount, anomalies, writtenTiles };
     },
   };
 
@@ -1725,15 +1739,25 @@
       State.capStableFP = fingerprint;
       State.capLastGrid = grid;
 
-      const syncRes = JSMBridge.syncToAnalyser(grid, cols, rows, State.capMines, State.capTolerant);
-      State.capLastAnomalies = syncRes.anomalies || new Set();
+      const finishSync = () => {
+        const syncRes = JSMBridge.syncToAnalyser(grid, cols, rows, State.capMines, State.capTolerant);
+        State.capLastAnomalies = syncRes.anomalies || new Set();
 
-      setTimeout(() => {
-        const opening = JSMBridge.controls.chkOpening ? !!JSMBridge.controls.chkOpening.checked : true;
-        State.capLastOverlay = quickOverlaySolve(grid, cols, rows, State.capMines, opening);
-        this.drawPreview();
-        UI.updateCaptureStatus(syncRes, State.capLastOverlay);
-      }, 130);
+        setTimeout(() => {
+          const opening = JSMBridge.controls.chkOpening ? !!JSMBridge.controls.chkOpening.checked : true;
+          State.capLastOverlay = quickOverlaySolve(grid, cols, rows, State.capMines, opening);
+          this.drawPreview();
+          UI.updateCaptureStatus(syncRes, State.capLastOverlay);
+        }, 160);
+      };
+
+      // 若左側原版尚在 Player 模式，先切換到 Analyser 並緩衝 220ms，避免原版切換時重設盤面洗掉同步資料
+      if (!JSMBridge.isAnalysisMode()) {
+        JSMBridge.ensureMode("analysis");
+        setTimeout(finishSync, 220);
+      } else {
+        finishSync();
+      }
     },
 
     calibrateAtPreviewPoint(normX, normY) {
@@ -2671,8 +2695,12 @@
       const list = document.getElementById("jsmp-diag-list");
       if (!list) return;
       const b = JSMBridge.getBoardObject();
+      const hasRender = typeof probeGlobal("renderTiles") === "function";
+      const hasDoAnalysis = typeof probeGlobal("doAnalysis") === "function";
+      const hasUpdateMine = typeof probeGlobal("updateMineCount") === "function";
       const rows = [
-        { key: "_board", label: "原版 Board 核心物件", ok: !!b, info: b ? `${b.width}×${b.height} / ${b.num_bombs ?? b.mines ?? "?"} 雷` : "未連線", pickable: false },
+        { key: "_board", label: "原版 Board 核心物件", ok: !!b, info: b ? `${b.width}×${b.height} / ${b.num_bombs ?? b.mines ?? "?"} 雷` : "未連線（請確認 index.html 已載入原版腳本）", pickable: false },
+        { key: "_api", label: "原版繪圖與分析 API", ok: hasRender && hasDoAnalysis, info: `renderTiles:${hasRender ? "OK" : "無"} · doAnalysis:${hasDoAnalysis ? "OK" : "無"} · updateMineCount:${hasUpdateMine ? "OK" : "無"}`, pickable: false },
         { key: "boardCanvas", label: "主棋盤 Canvas", ok: !!JSMBridge.controls.boardCanvas, pickable: true },
         { key: "btnNewGame", label: "New Game 按鈕", ok: !!JSMBridge.controls.btnNewGame, pickable: true },
         { key: "btnAnalyse", label: "Analyse 分析按鈕", ok: !!JSMBridge.controls.btnAnalyse, pickable: true },

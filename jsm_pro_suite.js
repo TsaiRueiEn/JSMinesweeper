@@ -392,8 +392,108 @@
       return c;
     },
 
+    getBoardDims(b) {
+      if (!b || typeof b !== "object") return { width: 0, height: 0, mines: 0 };
+      let width = Number(
+        typeof b.getWidth === "function" ? b.getWidth()
+          : (b.width ?? b.cols ?? b.max_x ?? b.sizeX ?? 0)
+      ) || 0;
+      let height = Number(
+        typeof b.getHeight === "function" ? b.getHeight()
+          : (b.height ?? b.rows ?? b.max_y ?? b.sizeY ?? 0)
+      ) || 0;
+      const mines = Number(
+        typeof b.getMines === "function" ? b.getMines()
+          : (b.num_bombs ?? b.mines ?? b.bombCount ?? b.bombs ?? 99)
+      ) || 99;
+      if ((!width || !height) && Array.isArray(b.tiles) && b.tiles.length > 0) {
+        let maxX = -1, maxY = -1;
+        for (let i = 0; i < b.tiles.length; i++) {
+          const t = b.tiles[i];
+          if (!t) continue;
+          const tx = typeof t.getX === "function" ? t.getX() : t.x;
+          const ty = typeof t.getY === "function" ? t.getY() : t.y;
+          if (typeof tx === "number" && tx > maxX) maxX = tx;
+          if (typeof ty === "number" && ty > maxY) maxY = ty;
+        }
+        if (maxX >= 0 && maxY >= 0) {
+          width = maxX + 1;
+          height = maxY + 1;
+        }
+      }
+      return { width, height, mines };
+    },
+
+    getTileAt(b, x, y, width) {
+      if (!b) return null;
+      if (typeof b.getTileXY === "function") return b.getTileXY(x, y);
+      const idx = y * width + x;
+      if (typeof b.getTile === "function") return b.getTile(idx);
+      if (Array.isArray(b.tiles)) return b.tiles[idx] || null;
+      return null;
+    },
+
+    isBoardLike(obj) {
+      if (!obj || typeof obj !== "object" || obj instanceof Node || obj === window) return false;
+      const hasTiles = Array.isArray(obj.tiles) || typeof obj.getTileXY === "function" || typeof obj.getTile === "function";
+      if (!hasTiles) return false;
+      const d = this.getBoardDims(obj);
+      return d.width > 0 && d.height > 0;
+    },
+
     getBoardObject() {
-      return probeGlobal("board") || probeGlobal("analysisBoard") || probeGlobal("gameBoard") || probeGlobal("theBoard") || null;
+      const names = [
+        "board", "masterBoard", "analysisBoard", "analyserBoard",
+        "playerBoard", "gameBoard", "theBoard", "currentBoard", "clientBoard",
+      ];
+      for (const n of names) {
+        const cand = probeGlobal(n);
+        if (this.isBoardLike(cand)) return cand;
+        if (cand && typeof cand === "object" && this.isBoardLike(cand.board)) return cand.board;
+      }
+      // 備援掃描 window 上的自訂物件（避免原版改名或包在主物件內）
+      try {
+        for (const k of Object.keys(window)) {
+          if (k.startsWith("webkit") || k.startsWith("on") || k === "caches" || k === "frames" || k === "top" || k === "parent" || k === "self") continue;
+          let v;
+          try { v = window[k]; } catch (_) { continue; }
+          if (this.isBoardLike(v)) return v;
+          if (v && typeof v === "object" && !(v instanceof Node) && v !== window) {
+            try {
+              if (this.isBoardLike(v.board)) return v.board;
+            } catch (_) {}
+          }
+        }
+      } catch (_) {}
+      return null;
+    },
+
+    scanGlobalsForDebug() {
+      const hits = [];
+      const re = /board|tile|solv|analy|mine|game|render|draw|canvas|play/i;
+      const probeNames = [
+        "board", "masterBoard", "analysisBoard", "analyserBoard", "gameBoard",
+        "renderTiles", "doAnalysis", "updateMineCount", "newGame", "doNewGame",
+        "analysisMode", "switchToAnalysis", "switchToPlayer", "solver", "Board", "Tile",
+      ];
+      for (const n of probeNames) {
+        const v = probeGlobal(n);
+        if (v !== undefined) {
+          const kind = typeof v === "function" ? "fn" : (v && typeof v === "object" ? `obj(${Object.keys(v).slice(0, 6).join(",")})` : String(v));
+          hits.push(`${n}:${kind}`);
+        }
+      }
+      try {
+        for (const k of Object.keys(window)) {
+          if (!re.test(k) || k.startsWith("on") || k.startsWith("__JSM")) continue;
+          if (probeNames.includes(k)) continue;
+          let t = "?";
+          try { t = typeof window[k]; } catch (_) {}
+          hits.push(`win.${k}:${t}`);
+          if (hits.length >= 28) break;
+        }
+      } catch (_) {}
+      return hits;
     },
 
     lastSyncError: "",
@@ -483,8 +583,9 @@
       const canvas = this.controls.boardCanvas;
       if (!canvas) return false;
       const b = this.getBoardObject();
-      const w = b && b.width ? b.width : 30;
-      const h = b && b.height ? b.height : 16;
+      const dims = this.getBoardDims(b);
+      const w = dims.width || 30;
+      const h = dims.height || 16;
       const opening = this.controls.chkOpening ? !!this.controls.chkOpening.checked : true;
       const tx = opening ? Math.min(3, Math.floor(w / 2)) : 0;
       const ty = opening ? Math.min(3, Math.floor(h / 2)) : 0;
@@ -657,8 +758,9 @@
     getBoardSnapshot() {
       const b = this.getBoardObject();
       const statusText = this.getStatusText();
+      const dims = this.getBoardDims(b);
 
-      if (!b || !b.width || !b.height) {
+      if (!b || !dims.width || !dims.height) {
         return {
           connected: false,
           width: 0,
@@ -676,9 +778,9 @@
         };
       }
 
-      const w = Number(b.width);
-      const h = Number(b.height);
-      const mines = Number(b.num_bombs ?? b.mines ?? b.bombCount ?? 99);
+      const w = dims.width;
+      const h = dims.height;
+      const mines = dims.mines;
       const tilesInfo = new Array(w * h);
 
       let revealedCount = 0;
@@ -688,9 +790,7 @@
 
       for (let y = 0; y < h; y++) {
         for (let x = 0; x < w; x++) {
-          let rawT = null;
-          if (typeof b.getTileXY === "function") rawT = b.getTileXY(x, y);
-          else if (Array.isArray(b.tiles)) rawT = b.tiles[y * w + x];
+          const rawT = this.getTileAt(b, x, y, w);
           const info = this.readTile(rawT);
           tilesInfo[y * w + x] = info;
           if (!info.covered) {
@@ -794,7 +894,8 @@
       const b = this.getBoardObject();
       if (!b) return { ok: false, reason: "找不到原版 JSM 的 board 物件", anomalies: new Set() };
 
-      if (b.width !== cols || b.height !== rows) {
+      const d0 = this.getBoardDims(b);
+      if (d0.width !== cols || d0.height !== rows) {
         if (this.controls.inputWidth) {
           this.controls.inputWidth.value = String(cols);
           this.controls.inputWidth.dispatchEvent(new Event("change", { bubbles: true }));
@@ -814,10 +915,11 @@
       }
 
       const bNow = this.getBoardObject();
-      if (!bNow || bNow.width !== cols || bNow.height !== rows) {
+      const dNow = this.getBoardDims(bNow);
+      if (!bNow || dNow.width !== cols || dNow.height !== rows) {
         return {
           ok: false,
-          reason: `左側原版盤面尺寸 (${bNow ? `${bNow.width}×${bNow.height}` : "無"}) 與擷取規格 (${cols}×${rows}) 不符，請先在左側切換相同難度`,
+          reason: `左側原版盤面尺寸 (${bNow ? `${dNow.width}×${dNow.height}` : "無"}) 與擷取規格 (${cols}×${rows}) 不符，請先在左側切換相同難度`,
           anomalies: new Set(),
         };
       }
@@ -857,8 +959,7 @@
       for (let y = 0; y < rows; y++) {
         for (let x = 0; x < cols; x++) {
           const cell = workGrid[y][x];
-          const t = typeof bNow.getTileXY === "function" ? bNow.getTileXY(x, y)
-            : (Array.isArray(bNow.tiles) ? bNow.tiles[y * cols + x] : null);
+          const t = this.getTileAt(bNow, x, y, cols);
           if (!t) continue;
           writtenTiles++;
 
@@ -1035,6 +1136,7 @@
     }
 
     const b = JSMBridge.getBoardObject();
+    const bDims = JSMBridge.getBoardDims(b);
     const remMines = Math.max(0, totalMines - mines.size);
     const remUnk = Math.max(1, hiddenCount - safe.size - (mines.size - knownFlags));
     const baseSafeProb = Math.max(0, Math.min(1, 1 - remMines / remUnk));
@@ -1049,9 +1151,8 @@
         if (mines.has(k)) { probs[i] = 0; continue; }
 
         let pSafe = baseSafeProb;
-        if (b && b.width === cols && b.height === rows) {
-          const rawT = typeof b.getTileXY === "function" ? b.getTileXY(x, y)
-            : (Array.isArray(b.tiles) ? b.tiles[i] : null);
+        if (b && bDims.width === cols && bDims.height === rows) {
+          const rawT = JSMBridge.getTileAt(b, x, y, cols);
           const tInfo = JSMBridge.readTile(rawT);
           if (tInfo.prob !== null && Number.isFinite(tInfo.prob)) {
             pSafe = Math.max(0, Math.min(1, 1 - tInfo.prob));
@@ -2111,6 +2212,7 @@
         // ---- 測試 1：原版核心物件、API 與 Tile 屬性探測 ----
         JSMBridge.discover();
         const b = JSMBridge.getBoardObject();
+        const dims = JSMBridge.getBoardDims(b);
         const apiState = {
           renderTiles: typeof probeGlobal("renderTiles") === "function",
           doAnalysis: typeof probeGlobal("doAnalysis") === "function",
@@ -2119,9 +2221,9 @@
           analysisMode: typeof probeGlobal("analysisMode"),
         };
 
-        if (b && b.width && b.height) {
-          log("PASS", `測試1-原版Board: 已連線 ${b.width}×${b.height}, 雷數=${b.num_bombs ?? b.mines ?? "?"}, tiles=${Array.isArray(b.tiles) ? b.tiles.length : "無"}`);
-          const sampleT = typeof b.getTileXY === "function" ? b.getTileXY(0, 0) : (Array.isArray(b.tiles) ? b.tiles[0] : null);
+        if (b && dims.width && dims.height) {
+          log("PASS", `測試1-原版Board: 已連線 ${dims.width}×${dims.height}, 雷數=${dims.mines}, tiles=${Array.isArray(b.tiles) ? b.tiles.length : "無"}`);
+          const sampleT = JSMBridge.getTileAt(b, 0, 0, dims.width);
           if (sampleT) {
             const ownKeys = Object.keys(sampleT).slice(0, 14).join(",");
             const protoKeys = Object.getOwnPropertyNames(Object.getPrototypeOf(sampleT) || {})
@@ -2131,6 +2233,13 @@
             log("INFO", `Tile 屬性: ${ownKeys}`);
             log("INFO", `Tile 方法: ${protoKeys || "(無 prototype 方法)"}`);
           }
+        } else {
+          log("FAIL", "測試1-原版Board: 找不到全域 board 物件！");
+          const dbg = JSMBridge.scanGlobalsForDebug();
+          log("INFO", `全域掃描結果: ${dbg.length ? dbg.join(" | ") : "(無相符全域變數)"}`);
+          const scripts = Array.from(document.querySelectorAll("script[src]")).map((s) => s.getAttribute("src")).join(", ");
+          log("INFO", `已載入 script: ${scripts || "(無)"}`);
+        }
         } else {
           log("FAIL", "測試1-原版Board: 找不到全域 board 物件！請確認 index.html 已正確載入原版腳本。");
         }
@@ -2150,7 +2259,7 @@
         }
 
         // ---- 測試 2 & 3：Analyser 盤面注入、讀回驗證與原版求解輸出 ----
-        if (b && b.width >= 4 && b.height >= 4) {
+        if (b && dims.width >= 4 && dims.height >= 4) {
           const wasAnalysis = JSMBridge.isAnalysisMode();
           if (!wasAnalysis) {
             JSMBridge.ensureMode("analysis");
@@ -2158,16 +2267,17 @@
           }
 
           const bAna = JSMBridge.getBoardObject();
-          const cols = bAna ? bAna.width : b.width;
-          const rows = bAna ? bAna.height : b.height;
-          const mines = Number(bAna && (bAna.num_bombs ?? bAna.mines)) || 99;
+          const dAna = JSMBridge.getBoardDims(bAna);
+          const cols = dAna.width || dims.width;
+          const rows = dAna.height || dims.height;
+          const mines = dAna.mines || 99;
           const testGrid = this.buildSyntheticGrid(cols, rows);
           const syncRes = JSMBridge.syncToAnalyser(testGrid, cols, rows, mines, true);
 
           await this.sleep(550);
 
           const bAfter = JSMBridge.getBoardObject();
-          const getT = (x, y) => (bAfter ? (typeof bAfter.getTileXY === "function" ? bAfter.getTileXY(x, y) : bAfter.tiles?.[y * cols + x]) : null);
+          const getT = (x, y) => JSMBridge.getTileAt(bAfter, x, y, cols);
           const t00 = JSMBridge.readTile(getT(0, 0));
           const t11 = JSMBridge.readTile(getT(1, 1));
           const t22 = JSMBridge.readTile(getT(2, 2));
@@ -2245,172 +2355,243 @@
   };
 
   // ==========================================================================
-  // 8. 樣式與側邊控制台 UI
+  // 8. 樣式與側邊控制台 UI（完全隔離原版網頁 CSS，防止按鈕撐爆與切邊）
   // ==========================================================================
   const STYLES = `
     #jsm-pro-toggle {
-      position: fixed;
-      top: 14px;
-      right: 14px;
-      z-index: 100001;
-      background: linear-gradient(135deg, #0ea5e9, #2563eb);
-      color: #fff;
-      border: 1px solid rgba(255,255,255,0.22);
-      border-radius: 999px;
-      padding: 8px 14px;
-      font: 600 13px/1.2 "Segoe UI", "Microsoft JhengHei", system-ui, sans-serif;
-      cursor: pointer;
-      box-shadow: 0 6px 20px rgba(2, 6, 23, 0.45);
-      display: flex;
-      align-items: center;
-      gap: 6px;
+      all: unset;
+      box-sizing: border-box !important;
+      position: fixed !important;
+      top: 12px !important;
+      right: 12px !important;
+      z-index: 100001 !important;
+      background: linear-gradient(135deg, #0ea5e9, #2563eb) !important;
+      color: #fff !important;
+      border: 1px solid rgba(255,255,255,0.22) !important;
+      border-radius: 999px !important;
+      padding: 8px 14px !important;
+      font: 600 13px/1.2 "Segoe UI", "Microsoft JhengHei", system-ui, sans-serif !important;
+      cursor: pointer !important;
+      box-shadow: 0 6px 20px rgba(2, 6, 23, 0.45) !important;
+      display: inline-flex !important;
+      align-items: center !important;
+      gap: 6px !important;
+      min-width: 0 !important;
+      width: auto !important;
+      height: auto !important;
+      margin: 0 !important;
     }
     #jsm-pro-toggle:hover { filter: brightness(1.1); }
+    #jsm-pro-toggle.jsmp-hidden { display: none !important; }
 
     #jsm-pro-root {
-      position: fixed;
-      top: 0;
-      right: 0;
-      width: 430px;
-      max-width: 100vw;
-      height: 100vh;
-      z-index: 100000;
-      background: #0f172a;
-      color: #e2e8f0;
-      border-left: 1px solid #334155;
-      box-shadow: -8px 0 32px rgba(0, 0, 0, 0.45);
-      font-family: "Segoe UI", "Microsoft JhengHei", system-ui, sans-serif;
-      font-size: 12.5px;
-      display: flex;
-      flex-direction: column;
-      box-sizing: border-box;
+      position: fixed !important;
+      top: 0 !important;
+      right: 0 !important;
+      width: 420px !important;
+      max-width: 100vw !important;
+      height: 100vh !important;
+      z-index: 100000 !important;
+      background: #0f172a !important;
+      color: #e2e8f0 !important;
+      border-left: 1px solid #334155 !important;
+      box-shadow: -8px 0 32px rgba(0, 0, 0, 0.45) !important;
+      font-family: "Segoe UI", "Microsoft JhengHei", system-ui, sans-serif !important;
+      font-size: 12.5px !important;
+      line-height: 1.35 !important;
+      display: flex !important;
+      flex-direction: column !important;
+      box-sizing: border-box !important;
+      overflow-x: hidden !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      text-align: left !important;
       transition: transform 0.2s ease;
     }
     #jsm-pro-root.jsmp-hidden { transform: translateX(100%); pointer-events: none; }
-    #jsm-pro-root * { box-sizing: border-box; }
+    #jsm-pro-root *, #jsm-pro-modal * { box-sizing: border-box !important; }
 
-    .jsmp-header {
-      padding: 12px 14px 10px;
-      background: #020617;
-      border-bottom: 1px solid #1e293b;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
+    /* 徹底重設原版頁面全域 button/input/select 樣式，避免撐爆版面 */
+    #jsm-pro-root button, #jsm-pro-modal button {
+      all: unset;
+      box-sizing: border-box !important;
+      display: inline-flex !important;
+      align-items: center !important;
+      justify-content: center !important;
+      gap: 4px !important;
+      min-width: 0 !important;
+      max-width: 100% !important;
+      width: auto !important;
+      height: auto !important;
+      min-height: 0 !important;
+      margin: 0 !important;
+      font-family: "Segoe UI", "Microsoft JhengHei", system-ui, sans-serif !important;
+      line-height: 1.25 !important;
+      text-align: center !important;
+      cursor: pointer !important;
+      white-space: nowrap !important;
+      overflow: hidden !important;
+      text-overflow: ellipsis !important;
     }
-    .jsmp-title { font-size: 14px; font-weight: 700; color: #38bdf8; display: flex; align-items: center; gap: 6px; }
-    .jsmp-badge {
-      font-size: 10.5px; padding: 2px 7px; border-radius: 999px; font-weight: 600;
-      background: #1e293b; color: #94a3b8; border: 1px solid #334155;
+    #jsm-pro-root select,
+    #jsm-pro-root input[type="number"],
+    #jsm-pro-root input[type="text"],
+    #jsm-pro-root textarea {
+      min-width: 0 !important;
+      max-width: 100% !important;
+      height: auto !important;
+      margin: 0 !important;
+      font-family: "Segoe UI", "Microsoft JhengHei", system-ui, sans-serif !important;
     }
-    .jsmp-badge.ok { background: rgba(34,197,94,0.16); color: #4ade80; border-color: rgba(34,197,94,0.4); }
-    .jsmp-badge.warn { background: rgba(245,158,11,0.16); color: #fbbf24; border-color: rgba(245,158,11,0.4); }
-
-    .jsmp-tabs {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      background: #0b1220;
-      border-bottom: 1px solid #1e293b;
-    }
-    .jsmp-tab {
-      background: transparent;
-      border: none;
-      border-bottom: 2px solid transparent;
-      color: #94a3b8;
-      padding: 9px 4px;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .jsmp-tab:hover { color: #e2e8f0; background: rgba(255,255,255,0.03); }
-    .jsmp-tab.active { color: #38bdf8; border-bottom-color: #38bdf8; background: rgba(56,189,248,0.08); }
-
-    .jsmp-body { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
-
-    .jsmp-card {
-      background: #1e293b;
-      border: 1px solid #334155;
-      border-radius: 10px;
-      padding: 10px 12px;
-    }
-    .jsmp-card-title {
-      font-size: 12px; font-weight: 700; color: #cbd5e1; margin-bottom: 8px;
-      display: flex; justify-content: space-between; align-items: center;
+    #jsm-pro-root input[type="checkbox"] {
+      width: 14px !important;
+      height: 14px !important;
+      min-width: 14px !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      flex-shrink: 0 !important;
     }
 
-    .jsmp-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-    .jsmp-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-    .jsmp-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-    .jsmp-grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
-
-    .jsmp-kpi {
-      background: #0f172a;
-      border: 1px solid #263348;
-      border-radius: 8px;
-      padding: 7px 6px;
-      text-align: center;
+    #jsm-pro-root .jsmp-header {
+      padding: 10px 12px !important;
+      background: #020617 !important;
+      border-bottom: 1px solid #1e293b !important;
+      display: flex !important;
+      align-items: center !important;
+      justify-content: space-between !important;
+      gap: 6px !important;
+      flex-shrink: 0 !important;
     }
-    .jsmp-kpi-lbl { font-size: 10.5px; color: #94a3b8; }
-    .jsmp-kpi-val { font-size: 14.5px; font-weight: 700; color: #f8fafc; margin-top: 2px; }
-    .jsmp-kpi-val.green { color: #4ade80; }
-    .jsmp-kpi-val.blue { color: #38bdf8; }
-    .jsmp-kpi-val.amber { color: #fbbf24; }
-
-    .jsmp-btn {
-      background: #334155;
-      color: #f8fafc;
-      border: 1px solid #475569;
-      border-radius: 7px;
-      padding: 6px 9px;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-      transition: all 0.12s;
+    #jsm-pro-root .jsmp-title {
+      font-size: 13.5px !important; font-weight: 700 !important; color: #38bdf8 !important;
+      display: flex !important; align-items: center !important; gap: 5px !important;
+      min-width: 0 !important; white-space: nowrap !important;
     }
-    .jsmp-btn:hover { background: #475569; }
-    .jsmp-btn.primary { background: #0284c7; border-color: #0ea5e9; }
-    .jsmp-btn.primary:hover { background: #0369a1; }
-    .jsmp-btn.success { background: #16a34a; border-color: #22c55e; }
-    .jsmp-btn.success:hover { background: #15803d; }
-    .jsmp-btn.warn { background: #d97706; border-color: #f59e0b; }
-    .jsmp-btn.danger { background: #dc2626; border-color: #ef4444; }
-    .jsmp-btn.sm { padding: 4px 7px; font-size: 11px; }
-    .jsmp-btn.active { background: #0284c7; border-color: #38bdf8; color: #fff; }
+    #jsm-pro-root .jsmp-badge {
+      font-size: 10.5px !important; padding: 2px 7px !important; border-radius: 999px !important; font-weight: 600 !important;
+      background: #1e293b !important; color: #94a3b8 !important; border: 1px solid #334155 !important;
+      white-space: nowrap !important; flex-shrink: 0 !important;
+    }
+    #jsm-pro-root .jsmp-badge.ok { background: rgba(34,197,94,0.16) !important; color: #4ade80 !important; border-color: rgba(34,197,94,0.4) !important; }
+    #jsm-pro-root .jsmp-badge.warn { background: rgba(245,158,11,0.16) !important; color: #fbbf24 !important; border-color: rgba(245,158,11,0.4) !important; }
 
-    .jsmp-select, .jsmp-input {
-      background: #0f172a;
-      color: #f8fafc;
-      border: 1px solid #334155;
-      border-radius: 6px;
-      padding: 5px 7px;
-      font-size: 12px;
+    #jsm-pro-root .jsmp-tabs {
+      display: grid !important;
+      grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+      width: 100% !important;
+      background: #0b1220 !important;
+      border-bottom: 1px solid #1e293b !important;
+      flex-shrink: 0 !important;
+    }
+    #jsm-pro-root .jsmp-tab {
+      background: transparent !important;
+      border: none !important;
+      border-bottom: 2px solid transparent !important;
+      color: #94a3b8 !important;
+      padding: 9px 2px !important;
+      font-size: 12px !important;
+      font-weight: 600 !important;
+      width: 100% !important;
+    }
+    #jsm-pro-root .jsmp-tab:hover { color: #e2e8f0 !important; background: rgba(255,255,255,0.03) !important; }
+    #jsm-pro-root .jsmp-tab.active { color: #38bdf8 !important; border-bottom-color: #38bdf8 !important; background: rgba(56,189,248,0.08) !important; }
+
+    #jsm-pro-root .jsmp-body {
+      flex: 1 !important; overflow-y: auto !important; overflow-x: hidden !important;
+      padding: 10px 12px !important; display: flex; flex-direction: column; gap: 9px;
     }
 
-    .jsmp-pill-bar { display: flex; gap: 4px; background: #0f172a; padding: 3px; border-radius: 8px; border: 1px solid #263348; }
-    .jsmp-pill {
-      flex: 1; background: transparent; border: none; color: #94a3b8;
-      padding: 5px 2px; border-radius: 6px; font-size: 11px; font-weight: 600; cursor: pointer;
+    #jsm-pro-root .jsmp-card {
+      background: #1e293b !important;
+      border: 1px solid #334155 !important;
+      border-radius: 10px !important;
+      padding: 10px 11px !important;
+      width: 100% !important;
     }
-    .jsmp-pill.active { background: #0284c7; color: #fff; }
+    #jsm-pro-root .jsmp-card-title {
+      font-size: 12px !important; font-weight: 700 !important; color: #cbd5e1 !important; margin-bottom: 8px !important;
+      display: flex !important; justify-content: space-between !important; align-items: center !important; gap: 6px !important;
+    }
 
-    .jsmp-table-wrap { max-height: 150px; overflow-y: auto; border: 1px solid #263348; border-radius: 6px; }
-    .jsmp-table { width: 100%; border-collapse: collapse; font-size: 11px; }
-    .jsmp-table th { position: sticky; top: 0; background: #0b1220; color: #94a3b8; padding: 5px 4px; text-align: center; }
-    .jsmp-table td { padding: 4px; text-align: center; border-top: 1px solid #1e293b; }
-    .jsmp-win { color: #4ade80; font-weight: 700; }
-    .jsmp-loss { color: #f87171; font-weight: 700; }
+    #jsm-pro-root .jsmp-row { display: flex !important; gap: 6px !important; align-items: center !important; flex-wrap: wrap !important; }
+    #jsm-pro-root .jsmp-grid-2 { display: grid !important; grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 6px !important; width: 100% !important; }
+    #jsm-pro-root .jsmp-grid-3 { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 6px !important; width: 100% !important; }
+    #jsm-pro-root .jsmp-grid-4 { display: grid !important; grid-template-columns: repeat(4, minmax(0, 1fr)) !important; gap: 5px !important; width: 100% !important; }
+
+    #jsm-pro-root .jsmp-kpi {
+      background: #0f172a !important;
+      border: 1px solid #263348 !important;
+      border-radius: 8px !important;
+      padding: 7px 4px !important;
+      text-align: center !important;
+      min-width: 0 !important;
+    }
+    #jsm-pro-root .jsmp-kpi-lbl { font-size: 10.5px !important; color: #94a3b8 !important; white-space: nowrap !important; }
+    #jsm-pro-root .jsmp-kpi-val { font-size: 13.5px !important; font-weight: 700 !important; color: #f8fafc !important; margin-top: 2px !important; }
+    #jsm-pro-root .jsmp-kpi-val.green { color: #4ade80 !important; }
+    #jsm-pro-root .jsmp-kpi-val.blue { color: #38bdf8 !important; }
+    #jsm-pro-root .jsmp-kpi-val.amber { color: #fbbf24 !important; }
+
+    #jsm-pro-root .jsmp-btn, #jsm-pro-modal .jsmp-btn {
+      background: #334155 !important;
+      color: #f8fafc !important;
+      border: 1px solid #475569 !important;
+      border-radius: 7px !important;
+      padding: 6px 9px !important;
+      font-size: 12px !important;
+      font-weight: 600 !important;
+      width: 100% !important;
+      transition: filter 0.12s;
+    }
+    #jsm-pro-root .jsmp-btn:hover, #jsm-pro-modal .jsmp-btn:hover { filter: brightness(1.12); }
+    #jsm-pro-root .jsmp-btn:disabled { opacity: 0.55 !important; cursor: not-allowed !important; }
+    #jsm-pro-root .jsmp-btn.primary, #jsm-pro-modal .jsmp-btn.primary { background: #0284c7 !important; border-color: #0ea5e9 !important; }
+    #jsm-pro-root .jsmp-btn.success, #jsm-pro-modal .jsmp-btn.success { background: #16a34a !important; border-color: #22c55e !important; }
+    #jsm-pro-root .jsmp-btn.warn, #jsm-pro-modal .jsmp-btn.warn { background: #d97706 !important; border-color: #f59e0b !important; }
+    #jsm-pro-root .jsmp-btn.danger, #jsm-pro-modal .jsmp-btn.danger { background: #dc2626 !important; border-color: #ef4444 !important; }
+    #jsm-pro-root .jsmp-btn.sm { padding: 4px 8px !important; font-size: 11px !important; width: auto !important; flex-shrink: 0 !important; }
+    #jsm-pro-root .jsmp-grid-4 .jsmp-btn.sm { width: 100% !important; padding: 4px 2px !important; }
+    #jsm-pro-root .jsmp-btn.active { background: #0284c7 !important; border-color: #38bdf8 !important; color: #fff !important; }
+
+    #jsm-pro-root .jsmp-select, #jsm-pro-root .jsmp-input {
+      background: #0f172a !important;
+      color: #f8fafc !important;
+      border: 1px solid #334155 !important;
+      border-radius: 6px !important;
+      padding: 5px 7px !important;
+      font-size: 12px !important;
+    }
+
+    #jsm-pro-root .jsmp-pill-bar {
+      display: grid !important; grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+      gap: 3px !important; background: #0f172a !important; padding: 3px !important;
+      border-radius: 8px !important; border: 1px solid #263348 !important; width: 100% !important;
+    }
+    #jsm-pro-root .jsmp-pill {
+      width: 100% !important; background: transparent !important; border: none !important; color: #94a3b8 !important;
+      padding: 5px 2px !important; border-radius: 6px !important; font-size: 11px !important; font-weight: 600 !important;
+    }
+    #jsm-pro-root .jsmp-pill.active { background: #0284c7 !important; color: #fff !important; }
+
+    #jsm-pro-root .jsmp-table-wrap { max-height: 150px; overflow-y: auto; border: 1px solid #263348; border-radius: 6px; }
+    #jsm-pro-root .jsmp-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+    #jsm-pro-root .jsmp-table th { position: sticky; top: 0; background: #0b1220; color: #94a3b8; padding: 5px 4px; text-align: center; }
+    #jsm-pro-root .jsmp-table td { padding: 4px; text-align: center; border-top: 1px solid #1e293b; }
+    #jsm-pro-root .jsmp-win { color: #4ade80; font-weight: 700; }
+    #jsm-pro-root .jsmp-loss { color: #f87171; font-weight: 700; }
 
     #jsmp-toast {
-      position: fixed;
-      bottom: 18px;
-      right: 445px;
-      z-index: 100005;
-      background: #020617;
-      color: #f8fafc;
-      border: 1px solid #38bdf8;
-      padding: 9px 14px;
-      border-radius: 9px;
-      font-size: 12.5px;
-      box-shadow: 0 8px 28px rgba(0,0,0,0.5);
+      position: fixed !important;
+      bottom: 18px !important;
+      right: 435px !important;
+      z-index: 100005 !important;
+      background: #020617 !important;
+      color: #f8fafc !important;
+      border: 1px solid #38bdf8 !important;
+      padding: 9px 14px !important;
+      border-radius: 9px !important;
+      font: 12.5px/1.35 "Segoe UI", "Microsoft JhengHei", system-ui, sans-serif !important;
+      box-shadow: 0 8px 28px rgba(0,0,0,0.5) !important;
       opacity: 0;
       pointer-events: none;
       transition: opacity 0.2s;
@@ -2419,16 +2600,16 @@
     #jsmp-toast.show { opacity: 1; }
 
     #jsm-pro-modal {
-      position: fixed;
-      inset: 0;
-      z-index: 100010;
-      background: rgba(2, 6, 23, 0.75);
+      position: fixed !important;
+      inset: 0 !important;
+      z-index: 100010 !important;
+      background: rgba(2, 6, 23, 0.75) !important;
       display: none;
       align-items: center;
       justify-content: center;
-      font-family: "Segoe UI", "Microsoft JhengHei", system-ui, sans-serif;
+      font-family: "Segoe UI", "Microsoft JhengHei", system-ui, sans-serif !important;
     }
-    #jsm-pro-modal.open { display: flex; }
+    #jsm-pro-modal.open { display: flex !important; }
     .jsmp-modal-box {
       width: 390px;
       max-width: 92vw;
@@ -2443,10 +2624,10 @@
     .jsmp-modal-box p { margin: 0 0 14px; font-size: 12.5px; color: #cbd5e1; line-height: 1.5; }
     .jsmp-modal-actions { display: flex; flex-direction: column; gap: 8px; }
 
-    .jsmp-cap-wrap { position: relative; background: #020617; border: 1px solid #334155; border-radius: 8px; overflow: hidden; }
+    #jsm-pro-root .jsmp-cap-wrap { position: relative; background: #020617; border: 1px solid #334155; border-radius: 8px; overflow: hidden; }
     #jsmp-cap-canvas { width: 100%; height: auto; display: block; cursor: crosshair; }
-    .jsmp-note { font-size: 11px; color: #94a3b8; line-height: 1.45; }
-    .jsmp-chk { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: #cbd5e1; cursor: pointer; }
+    #jsm-pro-root .jsmp-note { font-size: 11px !important; color: #94a3b8 !important; line-height: 1.45 !important; }
+    #jsm-pro-root .jsmp-chk { display: inline-flex !important; align-items: center !important; gap: 4px !important; font-size: 11px !important; color: #cbd5e1 !important; cursor: pointer !important; }
   `;
 
   const UI = {
@@ -2459,10 +2640,12 @@
 
       const toggleBtn = document.createElement("button");
       toggleBtn.id = "jsm-pro-toggle";
+      toggleBtn.className = "jsmp-hidden";
       toggleBtn.innerHTML = "⚡ JSM Pro Suite";
       toggleBtn.onclick = () => {
-        State.collapsed = !State.collapsed;
-        document.getElementById("jsm-pro-root").classList.toggle("jsmp-hidden", State.collapsed);
+        State.collapsed = false;
+        document.getElementById("jsm-pro-root").classList.remove("jsmp-hidden");
+        toggleBtn.classList.add("jsmp-hidden");
       };
       document.body.appendChild(toggleBtn);
 
@@ -2516,17 +2699,17 @@
       root.id = "jsm-pro-root";
       root.innerHTML = `
         <div class="jsmp-header">
-          <div class="jsmp-title">⚡ JSM Pro Suite <span style="font-size:11px;color:#94a3b8;font-weight:500;">v2.0 原版掛載</span></div>
-          <div class="jsmp-row">
+          <div class="jsmp-title">⚡ JSM Pro <span style="font-size:10.5px;color:#94a3b8;font-weight:500;">v2.0</span></div>
+          <div class="jsmp-row" style="flex-wrap:nowrap;">
             <span id="jsmp-conn-badge" class="jsmp-badge">偵測原版中…</span>
             <button class="jsmp-btn sm" id="jsmp-btn-collapse" title="收合面板">✕</button>
           </div>
         </div>
         <div class="jsmp-tabs">
-          <button class="jsmp-tab active" data-tab="runner">🚀 全自動跑盤</button>
-          <button class="jsmp-tab" data-tab="capture">📺 螢幕擷取</button>
-          <button class="jsmp-tab" data-tab="controls">⚡ 效率控制</button>
-          <button class="jsmp-tab" data-tab="diag">🔧 診斷綁定</button>
+          <button class="jsmp-tab active" data-tab="runner">🚀 跑盤</button>
+          <button class="jsmp-tab" data-tab="capture">📺 擷取</button>
+          <button class="jsmp-tab" data-tab="controls">⚡ 控制</button>
+          <button class="jsmp-tab" data-tab="diag">🔧 診斷</button>
         </div>
         <div class="jsmp-body" id="jsmp-tab-runner"></div>
         <div class="jsmp-body" id="jsmp-tab-capture" style="display:none;"></div>
@@ -2538,6 +2721,7 @@
       document.getElementById("jsmp-btn-collapse").onclick = () => {
         State.collapsed = true;
         root.classList.add("jsmp-hidden");
+        toggleBtn.classList.remove("jsmp-hidden");
       };
 
       root.querySelectorAll(".jsmp-tab").forEach((btn) => {
@@ -3026,11 +3210,12 @@
       const list = document.getElementById("jsmp-diag-list");
       if (!list) return;
       const b = JSMBridge.getBoardObject();
+      const d = JSMBridge.getBoardDims(b);
       const hasRender = typeof probeGlobal("renderTiles") === "function";
       const hasDoAnalysis = typeof probeGlobal("doAnalysis") === "function";
       const hasUpdateMine = typeof probeGlobal("updateMineCount") === "function";
       const rows = [
-        { key: "_board", label: "原版 Board 核心物件", ok: !!b, info: b ? `${b.width}×${b.height} / ${b.num_bombs ?? b.mines ?? "?"} 雷` : "未連線（請確認 index.html 已載入原版腳本）", pickable: false },
+        { key: "_board", label: "原版 Board 核心物件", ok: !!(b && d.width && d.height), info: b && d.width ? `${d.width}×${d.height} / ${d.mines} 雷` : "未連線（請點上方「一鍵自動驗收」查看全域掃描）", pickable: false },
         { key: "_api", label: "原版繪圖與分析 API", ok: hasRender && hasDoAnalysis, info: `renderTiles:${hasRender ? "OK" : "無"} · doAnalysis:${hasDoAnalysis ? "OK" : "無"} · updateMineCount:${hasUpdateMine ? "OK" : "無"}`, pickable: false },
         { key: "boardCanvas", label: "主棋盤 Canvas", ok: !!JSMBridge.controls.boardCanvas, pickable: true },
         { key: "btnNewGame", label: "New Game 按鈕", ok: !!JSMBridge.controls.btnNewGame, pickable: true },

@@ -1,8 +1,8 @@
 (function () {
   "use strict";
 
-  // JSMinesweeper Pro Suite (GitHub Pages) | Version: 2026.12.23-0001
-  const SUITE_VERSION = "2026.12.23-0Q001";Q
+  // JSMinesweeper Pro Suite (GitHub Pages) | Version: 2026.12.23-0005
+  const SUITE_VERSION = "2026.12.23-0005";
 
   if (window.__JSM_PRO_SUITE_V2__) return;
   window.__JSM_PRO_SUITE_V2__ = true;

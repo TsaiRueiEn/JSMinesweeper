@@ -789,6 +789,7 @@
      * grid: Array<Array<string>> ('H' 未開, 'F' 旗子, '0'..'8' 數字)
      */
     syncToAnalyser(grid, cols, rows, totalMines, tolerant = true) {
+      this.lastSyncError = "";
       this.ensureMode("analysis");
       const b = this.getBoardObject();
       if (!b) return { ok: false, reason: "找不到原版 JSM 的 board 物件", anomalies: new Set() };
@@ -815,6 +816,41 @@
       const bNow = this.getBoardObject();
       if (!bNow || bNow.width !== cols || bNow.height !== rows) {
         return {
+          ok: false,
+          reason: `左側原版盤面尺寸 (${bNow ? `${bNow.width}×${bNow.height}` : "無"}) 與擷取規格 (${cols}×${rows}) 不符，請先在左側切換相同難度`,
+          anomalies: new Set(),
+        };
+      }
+
+      // 局部容錯預檢：若個別數字格因游標遮擋或誤判造成「鄰近旗數 > 數字」或「數字 > 鄰近旗+未開」，自動遮蔽為 'H' 避免整盤矛盾
+      const workGrid = grid.map((row) => row.slice());
+      const anomalies = new Set();
+      if (tolerant) {
+        for (let y = 0; y < rows; y++) {
+          for (let x = 0; x < cols; x++) {
+            const ch = workGrid[y][x];
+            if (ch === "H" || ch === "F") continue;
+            const val = parseInt(ch, 10);
+            if (isNaN(val)) continue;
+            let fCnt = 0;
+            let hCnt = 0;
+            for (let dy = -1; dy <= 1; dy++) {
+              for (let dx = -1; dx <= 1; dx++) {
+                if (!dx && !dy) continue;
+                const nx = x + dx, ny = y + dy;
+                if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) continue;
+                if (workGrid[ny][nx] === "F") fCnt++;
+                else if (workGrid[ny][nx] === "H") hCnt++;
+              }
+            }
+            if (val < fCnt || val > fCnt + hCnt) {
+              anomalies.add(`${x},${y}`);
+              workGrid[y][x] = "H";
+            }
+          }
+        }
+      }
+
       // 直接覆寫底層 Tile 屬性（完整相容原版 JSMinesweeper Tile 的 toggleFlag / setValueOnly / is_covered）
       let flagCount = 0;
       let writtenTiles = 0;
@@ -843,8 +879,8 @@
               if ("is_covered" in t) t.is_covered = true;
               t.covered = true;
             }
+            // 注意：未開格不可呼叫 setValue(0)，因原版 setValue 會自動把格子設成已翻開
             if (typeof t.setValueOnly === "function") t.setValueOnly(0);
-            else if (typeof t.setValue === "function") t.setValue(0);
             else t.value = 0;
           } else if (cell === "F") {
             flagCount++;
@@ -853,6 +889,8 @@
               if ("is_covered" in t) t.is_covered = true;
               t.covered = true;
             }
+            if (typeof t.setValueOnly === "function") t.setValueOnly(0);
+            else t.value = 0;
             if (typeof t.toggleFlag === "function") t.toggleFlag();
             else if (typeof t.setFlagged === "function") t.setFlagged(true);
             else {
@@ -886,7 +924,7 @@
         try { updMineFn(minesLeft); } catch (_) {}
       }
 
-      // 修正：原版 renderTiles 必須傳入 bNow.tiles 才會真正重繪左側畫布
+      // 原版 renderTiles 必須傳入 bNow.tiles 才會真正重繪左側畫布
       const renderTilesFn = probeGlobal("renderTiles");
       if (typeof renderTilesFn === "function") {
         try {
@@ -1950,6 +1988,263 @@
   };
 
   // ==========================================================================
+  // 7.5 一鍵自動驗收測試引擎 (SelfTest)
+  // ==========================================================================
+  const SelfTest = {
+    busy: false,
+
+    sleep(ms) {
+      return new Promise((resolve) => setTimeout(resolve, ms));
+    },
+
+    /**
+     * 產生 100% 數學無矛盾的合成盤面，用於測試寫入原版 Analyser 與求解器輸出
+     * 左上 3×3 開空＋(2,2) 插旗，保證 (3,0),(3,1),(3,2),(0,3),(1,3),(2,3) 皆為 100% 安全格
+     */
+    buildSyntheticGrid(cols, rows) {
+      const grid = Array.from({ length: rows }, () => Array(cols).fill("H"));
+      if (cols >= 4 && rows >= 4) {
+        grid[0][0] = "0"; grid[0][1] = "0"; grid[0][2] = "0";
+        grid[1][0] = "0"; grid[1][1] = "1"; grid[1][2] = "1";
+        grid[2][0] = "0"; grid[2][1] = "1"; grid[2][2] = "F";
+      }
+      return grid;
+    },
+
+    /**
+     * 繪製標準 3D 踩地雷合成圖卡 (H, F, 0~8) 驗證讀色引擎準確率
+     */
+    runSyntheticCVTest() {
+      const labels = ["H", "F", "0", "1", "2", "3", "4", "5", "6", "7", "8"];
+      const colors = {
+        "1": "#0000ff", "2": "#008000", "3": "#ff0000", "4": "#000080",
+        "5": "#800000", "6": "#008080", "7": "#000000", "8": "#787878",
+      };
+      const cell = 32;
+      const cv = document.createElement("canvas");
+      cv.width = cell * labels.length;
+      cv.height = cell;
+      const ctx = cv.getContext("2d", { willReadFrequently: true });
+
+      labels.forEach((lbl, i) => {
+        const x0 = i * cell;
+        ctx.fillStyle = "#c0c0c0";
+        ctx.fillRect(x0, 0, cell, cell);
+        if (lbl === "H" || lbl === "F") {
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(x0, 0, cell, 3);
+          ctx.fillRect(x0, 0, 3, cell);
+          ctx.fillStyle = "#808080";
+          ctx.fillRect(x0, cell - 3, cell, 3);
+          ctx.fillRect(x0 + cell - 3, 0, 3, cell);
+          if (lbl === "F") {
+            ctx.fillStyle = "#ff0000";
+            ctx.beginPath();
+            ctx.moveTo(x0 + 18, 6);
+            ctx.lineTo(x0 + 8, 12);
+            ctx.lineTo(x0 + 18, 17);
+            ctx.closePath();
+            ctx.fill();
+            ctx.fillStyle = "#000000";
+            ctx.fillRect(x0 + 16, 16, 2, 7);
+            ctx.fillRect(x0 + 10, 22, 12, 3);
+          }
+        } else {
+          ctx.strokeStyle = "#808080";
+          ctx.lineWidth = 1;
+          ctx.strokeRect(x0 + 0.5, 0.5, cell - 1, cell - 1);
+          if (lbl !== "0") {
+            ctx.fillStyle = colors[lbl];
+            ctx.font = "bold 21px Arial, sans-serif";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText(lbl, x0 + cell / 2, cell / 2 + 1);
+          }
+        }
+      });
+
+      const img = ctx.getImageData(0, 0, cv.width, cv.height);
+      const prevPreset = State.capPreset;
+      const prevCalib = State.capCalibData["classic"];
+      State.capPreset = "classic";
+      delete State.capCalibData["classic"];
+
+      let passCnt = 0;
+      const misses = [];
+      labels.forEach((lbl, i) => {
+        const feat = ScreenCapture.extractCellFeature(img, cv.width, i * cell, 0, cell, cell);
+        const got = ScreenCapture.classifyCell(feat);
+        if (got === lbl) passCnt++;
+        else misses.push(`${lbl}->${got}`);
+      });
+
+      State.capPreset = prevPreset;
+      if (prevCalib) State.capCalibData["classic"] = prevCalib;
+      return { total: labels.length, passCnt, misses };
+    },
+
+    async runAll(includeAutoRun = true) {
+      if (this.busy) return;
+      this.busy = true;
+      const btn = document.getElementById("jsmp-btn-selftest");
+      const badge = document.getElementById("jsmp-selftest-badge");
+      const out = document.getElementById("jsmp-selftest-out");
+      const lines = [];
+      let failCount = 0;
+      let warnCount = 0;
+
+      const log = (tag, msg) => {
+        lines.push(`[${tag}] ${msg}`);
+        if (tag === "FAIL") failCount++;
+        if (tag === "WARN") warnCount++;
+        if (out) out.value = lines.join("\n");
+      };
+
+      try {
+        if (btn) btn.disabled = true;
+        if (badge) { badge.textContent = "驗收測試中…"; badge.className = "jsmp-badge warn"; }
+        if (State.running) AutoRunner.stopImmediate();
+
+        log("INFO", `JSM Pro Suite v2.0 自動驗收開始 (${new Date().toLocaleTimeString()})`);
+        log("INFO", `頁面網址: ${location.href}`);
+
+        // ---- 測試 1：原版核心物件、API 與 Tile 屬性探測 ----
+        JSMBridge.discover();
+        const b = JSMBridge.getBoardObject();
+        const apiState = {
+          renderTiles: typeof probeGlobal("renderTiles") === "function",
+          doAnalysis: typeof probeGlobal("doAnalysis") === "function",
+          updateMineCount: typeof probeGlobal("updateMineCount") === "function",
+          newGame: typeof (probeGlobal("newGame") || probeGlobal("doNewGame")) === "function",
+          analysisMode: typeof probeGlobal("analysisMode"),
+        };
+
+        if (b && b.width && b.height) {
+          log("PASS", `測試1-原版Board: 已連線 ${b.width}×${b.height}, 雷數=${b.num_bombs ?? b.mines ?? "?"}, tiles=${Array.isArray(b.tiles) ? b.tiles.length : "無"}`);
+          const sampleT = typeof b.getTileXY === "function" ? b.getTileXY(0, 0) : (Array.isArray(b.tiles) ? b.tiles[0] : null);
+          if (sampleT) {
+            const ownKeys = Object.keys(sampleT).slice(0, 14).join(",");
+            const protoKeys = Object.getOwnPropertyNames(Object.getPrototypeOf(sampleT) || {})
+              .filter((k) => k !== "constructor" && typeof sampleT[k] === "function")
+              .slice(0, 16)
+              .join(",");
+            log("INFO", `Tile 屬性: ${ownKeys}`);
+            log("INFO", `Tile 方法: ${protoKeys || "(無 prototype 方法)"}`);
+          }
+        } else {
+          log("FAIL", "測試1-原版Board: 找不到全域 board 物件！請確認 index.html 已正確載入原版腳本。");
+        }
+
+        if (apiState.renderTiles && apiState.doAnalysis) {
+          log("PASS", `測試1-原版API: renderTiles=OK, doAnalysis=OK, updateMineCount=${apiState.updateMineCount ? "OK" : "無"}, newGame=${apiState.newGame ? "OK" : "無"}`);
+        } else {
+          log("FAIL", `測試1-原版API: 缺少關鍵函式 (${JSON.stringify(apiState)})`);
+        }
+
+        const missingCtrls = ["boardCanvas", "btnNewGame", "btnAnalyse", "btnSwitchMode", "chkAutoPlay", "chkAcceptGuesses"]
+          .filter((k) => !JSMBridge.controls[k]);
+        if (missingCtrls.length === 0) {
+          log("PASS", "測試1-DOM按鈕: 核心控制元件 6/6 全數自動綁定成功");
+        } else {
+          log("WARN", `測試1-DOM按鈕: 未自動偵測到 [${missingCtrls.join(", ")}]（可於下方點擊 🎯 手動綁定）`);
+        }
+
+        // ---- 測試 2 & 3：Analyser 盤面注入、讀回驗證與原版求解輸出 ----
+        if (b && b.width >= 4 && b.height >= 4) {
+          const wasAnalysis = JSMBridge.isAnalysisMode();
+          if (!wasAnalysis) {
+            JSMBridge.ensureMode("analysis");
+            await this.sleep(320);
+          }
+
+          const bAna = JSMBridge.getBoardObject();
+          const cols = bAna ? bAna.width : b.width;
+          const rows = bAna ? bAna.height : b.height;
+          const mines = Number(bAna && (bAna.num_bombs ?? bAna.mines)) || 99;
+          const testGrid = this.buildSyntheticGrid(cols, rows);
+          const syncRes = JSMBridge.syncToAnalyser(testGrid, cols, rows, mines, true);
+
+          await this.sleep(550);
+
+          const bAfter = JSMBridge.getBoardObject();
+          const getT = (x, y) => (bAfter ? (typeof bAfter.getTileXY === "function" ? bAfter.getTileXY(x, y) : bAfter.tiles?.[y * cols + x]) : null);
+          const t00 = JSMBridge.readTile(getT(0, 0));
+          const t11 = JSMBridge.readTile(getT(1, 1));
+          const t22 = JSMBridge.readTile(getT(2, 2));
+          const t33 = JSMBridge.readTile(getT(3, 3));
+
+          const writeOK = !t00.covered && t00.value === 0 && !t11.covered && t11.value === 1 && t22.flagged && t33.covered && !t33.flagged;
+          if (syncRes.ok && writeOK) {
+            log("PASS", `測試2-盤面注入與重繪: 寫入 ${syncRes.writtenTiles} 格並回讀驗證通過 (0,0)=0, (1,1)=1, (2,2)=F, (3,3)=未開`);
+          } else {
+            log("FAIL", `測試2-盤面注入與重繪: ok=${syncRes.ok}, reason=${syncRes.reason || "讀回值不符"} | (0,0)=${JSON.stringify(t00)} (2,2)=${JSON.stringify(t22)} (3,3)=${JSON.stringify(t33)}`);
+          }
+
+          // 測試 3：檢查原版分析是否產出機率或狀態訊息
+          const tSafe = JSMBridge.readTile(getT(3, 0));
+          const statusMsg = JSMBridge.getStatusText().slice(0, 140);
+          if (tSafe.prob !== null || /safe|guess|solv|prob|move|efficienc/i.test(statusMsg)) {
+            log("PASS", `測試3-原版求解輸出: 目標安全格(3,0) mineProb=${tSafe.prob !== null ? tSafe.prob.toFixed(4) : "由畫布顯示"} | 訊息: ${statusMsg || "(無文字)"}`);
+          } else {
+            log("WARN", `測試3-原版求解輸出: 未從 Tile.probability 讀到數值（請目視確認左側畫布 (3,0)~(3,2) 是否已出現綠色安全標記）| 訊息: ${statusMsg || "(空)"}`);
+          }
+        }
+
+        // ---- 測試 4：合成 3D 踩地雷圖卡讀色引擎驗證 ----
+        const cvRes = this.runSyntheticCVTest();
+        if (cvRes.passCnt === cvRes.total) {
+          log("PASS", `測試4-讀色辨識核心: 合成 3D 圖卡 (H, F, 0~8) ${cvRes.passCnt}/${cvRes.total} 全數辨識正確`);
+        } else {
+          log("FAIL", `測試4-讀色辨識核心: ${cvRes.passCnt}/${cvRes.total}，誤判項: ${cvRes.misses.join(", ")}`);
+        }
+
+        // ---- 測試 5：可選 2 局原版自動跑盤與 Efficiency 驗證 ----
+        if (includeAutoRun && b) {
+          log("INFO", "測試5-自動跑盤驗收: 正在啟動原版 Player 模式自動跑 2 局（最多等待 25 秒）...");
+          const beforeLen = State.records.length;
+          const prevSession = State.sessionId;
+          AutoRunner.start();
+
+          const tStart = performance.now();
+          while (State.records.length - beforeLen < 2 && performance.now() - tStart < 25000) {
+            await this.sleep(250);
+          }
+          AutoRunner.stopImmediate();
+
+          const added = State.records.slice(beforeLen);
+          // 移除暫時驗收局，不汙染使用者正式歷史紀錄
+          State.records = State.records.slice(0, beforeLen);
+          State.sessionId = prevSession;
+          saveRecords();
+          UI.renderStatsAndChart();
+
+          if (added.length >= 2) {
+            const summary = added.map((r, i) => `#${i + 1}:${r.won ? "勝" : "敗"} ${r.solved3BV}/${r.total3BV} 3BV · ${r.clicks}點 · Eff ${r.efficiency}%`).join(" | ");
+            log("PASS", `測試5-自動跑盤驗收: 順利完成 2 局並清理暫存紀錄 (${summary})`);
+          } else {
+            log("WARN", `測試5-自動跑盤驗收: 25 秒內僅完成 ${added.length}/2 局（請確認左側原版 Auto play 與 Accept guesses 是否已被正確勾選）`);
+          }
+        }
+
+        const finalTag = failCount > 0 ? `失敗 ${failCount} 項` : (warnCount > 0 ? `通過（${warnCount} 項提醒）` : "全部通過 ✅");
+        log("DONE", `=== 驗收結束：${finalTag} ===`);
+        if (badge) {
+          badge.textContent = finalTag;
+          badge.className = "jsmp-badge " + (failCount > 0 ? "warn" : "ok");
+        }
+        UI.renderDiagnostics();
+        UI.toast(`🧪 自動驗收完成：${finalTag}`);
+      } catch (err) {
+        log("FAIL", "驗收過程發生未預期例外: " + (err && err.stack ? err.stack : err));
+        if (badge) { badge.textContent = "執行例外"; badge.className = "jsmp-badge warn"; }
+      } finally {
+        this.busy = false;
+        if (btn) btn.disabled = false;
+      }
+    },
+  };
+
+  // ==========================================================================
   // 8. 樣式與側邊控制台 UI
   // ==========================================================================
   const STYLES = `
@@ -2634,6 +2929,24 @@
       box.innerHTML = `
         <div class="jsmp-card">
           <div class="jsmp-card-title">
+            <span>🧪 一鍵自動驗收測試</span>
+            <span id="jsmp-selftest-badge" class="jsmp-badge">尚未測試</span>
+          </div>
+          <div class="jsmp-note" style="margin-bottom:8px;">
+            自動依序驗證：原版 Board/API 連線 ➔ 合成盤面注入與重繪 ➔ 原版求解輸出 ➔ 讀色引擎準確率 ➔ 2 局自動跑盤與效率計算。
+          </div>
+          <div class="jsmp-row" style="margin-bottom:8px;justify-content:space-between;">
+            <label class="jsmp-chk"><input type="checkbox" id="jsmp-chk-st-run" checked>含 2 局自動跑盤驗收（測完自動清除暫存）</label>
+          </div>
+          <div class="jsmp-grid-2" style="margin-bottom:8px;">
+            <button class="jsmp-btn success" id="jsmp-btn-selftest">🧪 開始一鍵自動驗收</button>
+            <button class="jsmp-btn primary" id="jsmp-btn-st-copy">📋 複製測試報告</button>
+          </div>
+          <textarea id="jsmp-selftest-out" readonly rows="8" style="width:100%;background:#020617;color:#cbd5e1;border:1px solid #334155;border-radius:6px;padding:7px;font:11px/1.45 monospace;resize:vertical;" placeholder="點擊「開始一鍵自動驗收」後，測試結果與除錯診斷將顯示於此..."></textarea>
+        </div>
+
+        <div class="jsmp-card">
+          <div class="jsmp-card-title">
             <span>🔧 原版 JSM 物件與按鈕綁定狀態</span>
             <button class="jsmp-btn sm primary" id="jsmp-diag-rescan">🔄 重新掃描</button>
           </div>
@@ -2646,6 +2959,24 @@
           </div>
         </div>
       `;
+
+      document.getElementById("jsmp-btn-selftest").onclick = () => {
+        const incRun = !!document.getElementById("jsmp-chk-st-run")?.checked;
+        SelfTest.runAll(incRun);
+      };
+      document.getElementById("jsmp-btn-st-copy").onclick = async () => {
+        const txt = document.getElementById("jsmp-selftest-out")?.value || "";
+        if (!txt.trim()) { UI.toast("目前還沒有測試報告可複製。"); return; }
+        try {
+          await navigator.clipboard.writeText(txt);
+          UI.toast("📋 已複製測試報告，直接貼給我就好！");
+        } catch (_) {
+          const ta = document.getElementById("jsmp-selftest-out");
+          ta.select();
+          document.execCommand("copy");
+          UI.toast("📋 已複製測試報告！");
+        }
+      };
 
       document.getElementById("jsmp-diag-rescan").onclick = () => {
         JSMBridge.discover();

@@ -1,19 +1,38 @@
 (function () {
   "use strict";
 
-  // JSMinesweeper Pro Suite (GitHub Pages) | Version: 2026.12.23-0641
-  const SUITE_VERSION = "2026.12.23-0641";
+  // JSMinesweeper Pro Suite (GitHub Pages) | Version: 2026.12.23-2145
+  const SUITE_VERSION = "2026.12.23-2145";
 
-  // 支援熱更新：若頁面已載入舊版面板，先清理舊 DOM 與計時器再掛載新版
+  // 支援熱更新：若頁面已載入舊版面板，先清理舊 DOM、事件與計時器再掛載新版
   try {
     if (typeof window.__JSM_PRO_CLEANUP__ === "function") {
       window.__JSM_PRO_CLEANUP__();
+    } else if (typeof window.__JSM_PRO_SUITE_CLEANUP__ === "function") {
+      window.__JSM_PRO_SUITE_CLEANUP__();
     }
     ["jsm-pro-root", "jsm-pro-toggle", "jsm-cap-modal", "jsm-pro-styles"].forEach((id) => {
       const el = document.getElementById(id);
       if (el) el.remove();
     });
   } catch (_) {}
+
+  // 統一管理所有計時器與全域事件監聽，方便熱更新時徹底釋放
+  let isDestroyed = false;
+  const activeIntervals = new Set();
+  const addInterval = (fn, ms) => {
+    const id = setInterval(fn, ms);
+    activeIntervals.add(id);
+    return id;
+  };
+  const dropInterval = (id) => {
+    if (id !== null && id !== undefined) {
+      clearInterval(id);
+      activeIntervals.delete(id);
+    }
+  };
+  const cleanupAC = typeof AbortController === "function" ? new AbortController() : null;
+  const listenerOpts = cleanupAC ? { signal: cleanupAC.signal } : false;
 
   window.__JSM_PRO_SUITE_V2__ = true;
   window.__JSM_PRO_SUITE_VERSION__ = SUITE_VERSION;
@@ -405,8 +424,8 @@
       this.paused = false;
       UI.updateRunStatus();
 
-      clearInterval(this.pollTimer);
-      this.pollTimer = setInterval(() => this.tick(), 120);
+      dropInterval(this.pollTimer);
+      this.pollTimer = addInterval(() => this.tick(), 120);
     },
 
     pause() {
@@ -422,7 +441,7 @@
     stop() {
       this.running = false;
       this.paused = false;
-      clearInterval(this.pollTimer);
+      dropInterval(this.pollTimer);
       this.pollTimer = null;
       const ctrl = JSMBridge.findControls();
       if (ctrl.autoPlayChk && ctrl.autoPlayChk.checked) {
@@ -509,93 +528,6 @@
       a.download = `jsm_pro_stats_${Date.now()}.csv`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }
-  };
-
-  // ==========================================================================
-  // 3.5 一鍵自動驗收診斷模組
-  // ==========================================================================
-  const SelfTest = {
-    lastReport: "",
-
-    async runAll() {
-      const lines = [];
-      const log = (tag, msg) => {
-        lines.push(`[${tag}] ${msg}`);
-        UI.setTestOutput(lines.join("\n"));
-      };
-
-      log("INFO", `JSM Pro Suite v${SUITE_VERSION} 一鍵自動驗收開始`);
-
-      // 1. 檢查原版 Board 與 API
-      const b = JSMBridge.getBoard();
-      const api = JSMBridge.getApiHandles();
-      const ctrl = JSMBridge.findControls();
-
-      if (b) {
-        const d = JSMBridge.getBoardDims(b);
-        const sampleTile = JSMBridge.getTile(b, 0, 0);
-        const tileKeys = sampleTile ? Object.keys(sampleTile).slice(0, 10).join(",") : "none";
-        log("PASS", `偵測到原版 Board (${d.width}×${d.height}, 雷=${d.mines}) | Tile欄位: ${tileKeys}`);
-      } else {
-        log("FAIL", "未偵測到原版 Board 物件（確認目前在 JSMinesweeper 網站內）");
-      }
-
-      log(
-        api.renderTiles && api.doAnalysis ? "PASS" : "WARN",
-        `API 偵測: renderTiles=${!!api.renderTiles}, doAnalysis=${!!api.doAnalysis}, updateMineCount=${!!api.updateMineCount}, analyseBtn=${!!ctrl.analyseBtn}`
-      );
-
-      // 2. 測試寫入 9x9 無矛盾測試盤面至 Analyser
-      if (b) {
-        const testGrid = Array.from({ length: 9 }, () => Array(9).fill("H"));
-        testGrid[0][0] = 0;
-        testGrid[0][1] = 1;
-        testGrid[1][0] = 0;
-        testGrid[1][1] = 1;
-        const syncRes = await JSMBridge.syncGridToAnalyser(testGrid, 10, { tolerant: true });
-        log(syncRes.ok ? "PASS" : "FAIL", `Analyser 寫入與分析測試: ${syncRes.message}`);
-      }
-
-      // 3. 合成圖卡驗證 HSV 分類準確度
-      const c = document.createElement("canvas");
-      c.width = 24;
-      c.height = 24;
-      const ctx = c.getContext("2d", { willReadFrequently: true });
-      const drawSample = (bg, fg, txt, raised) => {
-        ctx.fillStyle = bg;
-        ctx.fillRect(0, 0, 24, 24);
-        if (raised) {
-          ctx.fillStyle = "#ffffff";
-          ctx.fillRect(0, 0, 24, 3);
-          ctx.fillRect(0, 0, 3, 24);
-          ctx.fillStyle = "#666666";
-          ctx.fillRect(0, 21, 24, 3);
-          ctx.fillRect(21, 0, 3, 24);
-        }
-        if (txt) {
-          ctx.fillStyle = fg;
-          ctx.font = "bold 16px sans-serif";
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillText(txt, 12, 13);
-        }
-        const img = ctx.getImageData(0, 0, 24, 24);
-        return ScreenCapture.classifyTile(img.data, 24, 0, 0, 24, 24, 24);
-      };
-
-      const cases = [
-        ["H", drawSample("#c0c0c0", "", "", true)],
-        [0, drawSample("#bdbdbd", "", "", false)],
-        [1, drawSample("#bdbdbd", "#0000ff", "1", false)],
-        [2, drawSample("#bdbdbd", "#008000", "2", false)],
-        [3, drawSample("#bdbdbd", "#ff0000", "3", false)]
-      ];
-      const okCnt = cases.filter(([exp, got]) => exp === got).length;
-      log(okCnt === cases.length ? "PASS" : "WARN", `合成讀色分類驗收: ${okCnt}/${cases.length} (${cases.map(([e, g]) => `${e}->${g}`).join(", ")})`);
-
-      log("DONE", "驗收完成！若仍有異常請點「📋 複製測試報告」貼回對話。");
-      this.lastReport = lines.join("\n");
     }
   };
 
@@ -1463,10 +1395,10 @@
     },
 
     drawPreviewLoop() {
-      if (!this.stream) return;
+      if (isDestroyed || !this.stream) return;
       this.drawAllPreviews();
       requestAnimationFrame(() => {
-        if (this.stream) setTimeout(() => this.drawPreviewLoop(), 250);
+        if (!isDestroyed && this.stream) setTimeout(() => this.drawPreviewLoop(), 250);
       });
     },
 
@@ -1653,7 +1585,7 @@
         `       API狀態: renderTiles=${api.renderTiles ? "OK" : "無"} | doAnalysis=${api.doAnalysis ? "OK" : "無"} | updateMineCount=${api.updateMineCount ? "OK" : "無"}`
       );
       log(
-        `       按鈕綁定: NewGame=${ctrl.newGameBtn ? "OK" : "無"} | Analyse=${ctrl.analyseBtn ? "OK" : "無"} | Style=${ctrl.styleSelect ? "OK" : "無"} | Overlay=${ctrl.overlaySelect ? "OK" : "無"}`
+        `       按鈕綁定: NewGame=${ctrl.newGameBtn ? "OK" : "無"} | Analyse=${ctrl.analyseBtn ? "OK" : "無"} | Style=${ctrl.styleSel ? "OK" : "無"} | Overlay=${ctrl.overlaySel ? "OK" : "無"}`
       );
 
       // Test 2: 合成 11 種標準 3D 格子圖卡驗證 HSV 讀色準確率
@@ -2267,12 +2199,7 @@
       this.bindEvents();
       this.renderStats();
       this.refreshConnectionBadge();
-      const badgeTimer = setInterval(() => this.refreshConnectionBadge(), 1500);
-      window.__JSM_PRO_CLEANUP__ = () => {
-        clearInterval(badgeTimer);
-        AutoRunner.stop();
-        ScreenCapture.stopShare();
-      };
+      addInterval(() => this.refreshConnectionBadge(), 1500);
     },
 
     applyPanelLayout() {
@@ -2651,13 +2578,16 @@
   };
 
   // 註冊清理函式，供下次直接貼入新版時自動卸載舊實例
-  window.__JSM_PRO_SUITE_CLEANUP__ = () => {
+  const cleanupAll = () => {
+    isDestroyed = true;
     AutoRunner.stop();
     ScreenCapture.stopShare();
     activeIntervals.forEach((id) => clearInterval(id));
     activeIntervals.clear();
     if (cleanupAC) cleanupAC.abort();
   };
+  window.__JSM_PRO_CLEANUP__ = cleanupAll;
+  window.__JSM_PRO_SUITE_CLEANUP__ = cleanupAll;
 
   // ==========================================================================
   // 7. 安全啟動入口

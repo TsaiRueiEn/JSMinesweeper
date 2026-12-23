@@ -1,10 +1,20 @@
 (function () {
   "use strict";
 
-  // JSMinesweeper Pro Suite (GitHub Pages) | Version: 2026.12.23-0024
-  const SUITE_VERSION = "2026.12.23-0024";
+  // JSMinesweeper Pro Suite (GitHub Pages) | Version: 2026.12.23-0641
+  const SUITE_VERSION = "2026.12.23-0641";
 
-  if (window.__JSM_PRO_SUITE_V2__) return;
+  // 支援熱更新：若頁面已載入舊版面板，先清理舊 DOM 與計時器再掛載新版
+  try {
+    if (typeof window.__JSM_PRO_CLEANUP__ === "function") {
+      window.__JSM_PRO_CLEANUP__();
+    }
+    ["jsm-pro-root", "jsm-pro-toggle", "jsm-cap-modal", "jsm-pro-styles"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.remove();
+    });
+  } catch (_) {}
+
   window.__JSM_PRO_SUITE_V2__ = true;
   window.__JSM_PRO_SUITE_VERSION__ = SUITE_VERSION;
   console.info(`[JSM Pro Suite] Loaded v${SUITE_VERSION}`);
@@ -13,7 +23,582 @@
   const STORAGE_CALIB = "jsm_pro_calib_v2";
   const STORAGE_PROFILES = "jsm_pro_color_profiles_v2";
   const STORAGE_LAYOUT = "jsm_pro_win_layout_v2";
+
+  // ==========================================================================
   // 1. 通用工具函式
+  // ==========================================================================
+  const Util = {
+    clamp(val, min, max) {
+      const n = Number(val);
+      if (!Number.isFinite(n)) return min;
+      return Math.min(max, Math.max(min, n));
+    },
+
+    sleep(ms) {
+      return new Promise((resolve) => setTimeout(resolve, ms));
+    },
+
+    loadJson(key, fallback) {
+      try {
+        const raw = localStorage.getItem(key);
+        if (!raw) return fallback;
+        const parsed = JSON.parse(raw);
+        return parsed !== null && parsed !== undefined ? parsed : fallback;
+      } catch (_) {
+        return fallback;
+      }
+    },
+
+    saveJson(key, val) {
+      try {
+        localStorage.setItem(key, JSON.stringify(val));
+      } catch (_) {}
+    },
+
+    fmtPct(ratio) {
+      if (!Number.isFinite(ratio)) return "0.0%";
+      return `${(ratio * 100).toFixed(1)}%`;
+    },
+
+    fmtSec(ms) {
+      if (!Number.isFinite(ms) || ms < 0) return "0.0s";
+      return `${(ms / 1000).toFixed(1)}s`;
+    },
+
+    nowTag() {
+      const d = new Date();
+      const pad = (n) => String(n).padStart(2, "0");
+      return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    }
+  };
+
+  // ==========================================================================
+  // 2. 原版 JSMinesweeper 橋接層（支援頂層 let board、控制項與 Analyser 同步）
+  // ==========================================================================
+  const JSMBridge = {
+    getBoard() {
+      try {
+        // 原版 main.js 使用頂層 let board（不在 window 上）
+        if (typeof board !== "undefined" && board && typeof board === "object") {
+          return board;
+        }
+      } catch (_) {}
+      try {
+        if (window.board && typeof window.board === "object") return window.board;
+      } catch (_) {}
+      return null;
+    },
+
+    getBoardDims(b) {
+      if (!b) return { width: 0, height: 0, mines: 0 };
+      const width = typeof b.getWidth === "function" ? b.getWidth() : Number(b.width || 0);
+      const height = typeof b.getHeight === "function" ? b.getHeight() : Number(b.height || 0);
+      const mines = typeof b.getNumBombs === "function"
+        ? b.getNumBombs()
+        : Number(b.num_bombs || b.mines || 0);
+      return { width, height, mines };
+    },
+
+    getTile(b, x, y) {
+      if (!b) return null;
+      if (typeof b.getTileXY === "function") return b.getTileXY(x, y);
+      if (typeof b.getTile === "function") return b.getTile(y * (b.width || 0) + x);
+      if (Array.isArray(b.tiles)) return b.tiles[y * (b.width || 0) + x] || null;
+      return null;
+    },
+
+    getApiHandles() {
+      const pick = (name, directGetter) => {
+        try {
+          const fn = directGetter();
+          if (typeof fn === "function") return fn;
+        } catch (_) {}
+        try {
+          if (typeof window[name] === "function") return window[name];
+        } catch (_) {}
+        return null;
+      };
+      return {
+        renderTiles: pick("renderTiles", () => (typeof renderTiles !== "undefined" ? renderTiles : null)),
+        doAnalysis: pick("doAnalysis", () => (typeof doAnalysis !== "undefined" ? doAnalysis : null)),
+        updateMineCount: pick("updateMineCount", () => (typeof updateMineCount !== "undefined" ? updateMineCount : null)),
+        newGame: pick("newGame", () => (typeof newGame !== "undefined" ? newGame : null)),
+        doNewGame: pick("doNewGame", () => (typeof doNewGame !== "undefined" ? doNewGame : null))
+      };
+    },
+
+    findControls() {
+      const qAll = (sel) => Array.from(document.querySelectorAll(sel));
+      const findByText = (tags, regex) =>
+        qAll(tags).find((el) => regex.test((el.textContent || el.value || "").trim())) || null;
+
+      const styleSel =
+        document.getElementById("playstyle") ||
+        qAll("select").find((s) =>
+          Array.from(s.options).some((o) => /efficiency|flagging/i.test(o.textContent || o.value))
+        ) || null;
+
+      const overlaySel =
+        document.getElementById("overlay") ||
+        qAll("select").find((s) =>
+          Array.from(s.options).some((o) => /safety\s*%|mine\s*%/i.test(o.textContent || o.value))
+        ) || null;
+
+      const autoPlayChk =
+        document.getElementById("autoPlay") ||
+        qAll("input[type='checkbox']").find((el) => {
+          const lbl = el.closest("label") || document.querySelector(`label[for="${el.id}"]`);
+          return lbl && /auto\s*play/i.test(lbl.textContent || "");
+        }) || null;
+
+      return {
+        styleSel,
+        overlaySel,
+        autoPlayChk,
+        newGameBtn: document.getElementById("newGame") || findByText("button,input[type='button']", /^new game$/i),
+        analyseBtn: document.getElementById("analyseButton") || findByText("button,input[type='button']", /^analyse$/i),
+        switchToAnalyserBtn: findByText("button,a,input[type='button'],label", /switch to analyser|^analyser$/i),
+        switchToPlayerBtn: findByText("button,a,input[type='button'],label", /switch to player|^player$/i),
+        buildAllHiddenBtn: findByText("button,input[type='button']", /build all hidden/i),
+        widthInp: document.getElementById("width") || document.querySelector("input[name='width']"),
+        heightInp: document.getElementById("height") || document.querySelector("input[name='height']"),
+        minesInp: document.getElementById("mines") || document.querySelector("input[name='mines']")
+      };
+    },
+
+    isAnalyserMode() {
+      try {
+        if (typeof analysisMode !== "undefined") return Boolean(analysisMode);
+      } catch (_) {}
+      const c = this.findControls();
+      return Boolean(c.analyseBtn && c.analyseBtn.offsetParent !== null);
+    },
+
+    async ensureAnalyserMode() {
+      if (this.isAnalyserMode()) return true;
+      const c = this.findControls();
+      if (c.switchToAnalyserBtn) {
+        c.switchToAnalyserBtn.click();
+        await Util.sleep(160);
+        return true;
+      }
+      return false;
+    },
+
+    async ensurePlayerMode() {
+      if (!this.isAnalyserMode()) return true;
+      const c = this.findControls();
+      if (c.switchToPlayerBtn) {
+        c.switchToPlayerBtn.click();
+        await Util.sleep(160);
+        return true;
+      }
+      return false;
+    },
+
+    setStyle(styleKey) {
+      const c = this.findControls();
+      if (!c.styleSel) return false;
+      const map = {
+        efficiency: /safe\s*efficiency/i,
+        nf_efficiency: /nf\s*efficiency/i,
+        flagging: /^flagging$/i,
+        no_flagging: /no\s*flagging/i
+      };
+      const rx = map[styleKey] || /safe\s*efficiency/i;
+      const idx = Array.from(c.styleSel.options).findIndex((o) => rx.test((o.textContent || o.value || "").trim()));
+      if (idx >= 0) {
+        c.styleSel.selectedIndex = idx;
+        c.styleSel.dispatchEvent(new Event("change", { bubbles: true }));
+        return true;
+      }
+      return false;
+    },
+
+    setOverlay(ovKey) {
+      const c = this.findControls();
+      if (!c.overlaySel) return false;
+      const map = {
+        safety: /safety/i,
+        mine: /mine/i,
+        zero: /zero/i,
+        none: /none/i
+      };
+      const rx = map[ovKey] || /none/i;
+      const idx = Array.from(c.overlaySel.options).findIndex((o) => rx.test((o.textContent || o.value || "").trim()));
+      if (idx >= 0) {
+        c.overlaySel.selectedIndex = idx;
+        c.overlaySel.dispatchEvent(new Event("change", { bubbles: true }));
+        return true;
+      }
+      return false;
+    },
+
+    // 偵測明顯局部矛盾的數字格（鄰近旗子大於數字，或鄰近未開+旗子小於數字）
+    computeLocalAnomalies(grid) {
+      const anomalies = [];
+      if (!Array.isArray(grid) || grid.length === 0) return anomalies;
+      const rows = grid.length;
+      const cols = grid[0].length;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const v = grid[r][c];
+          if (typeof v !== "number") continue;
+          let flags = 0;
+          let hidden = 0;
+          for (let dr = -1; dr <= 1; dr++) {
+            for (let dc = -1; dc <= 1; dc++) {
+              if (dr === 0 && dc === 0) continue;
+              const nr = r + dr;
+              const nc = c + dc;
+              if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+              const nv = grid[nr][nc];
+              if (nv === "F") flags++;
+              else if (nv === "H") hidden++;
+            }
+          }
+          if (flags > v || flags + hidden < v) {
+            anomalies.push({ r, c, value: v, flags, hidden });
+          }
+        }
+      }
+      return anomalies;
+    },
+
+    // 安全寫入單一原版 Tile 狀態（避免對未開格誤叫 setValue 導致翻開）
+    writeTileState(tile, state) {
+      if (!tile) return;
+      const currentlyFlagged = typeof tile.isFlagged === "function" ? tile.isFlagged() : Boolean(tile.is_flagged);
+
+      if (state === "H" || state === "F") {
+        if (typeof tile.setCovered === "function") tile.setCovered(true);
+        else tile.is_covered = true;
+
+        if ("value" in tile) tile.value = 0;
+        const wantFlag = state === "F";
+        if (currentlyFlagged !== wantFlag) {
+          if (typeof tile.toggleFlag === "function") tile.toggleFlag();
+          else tile.is_flagged = wantFlag;
+        }
+        return;
+      }
+
+      const num = Util.clamp(Number(state) || 0, 0, 8);
+      if (currentlyFlagged) {
+        if (typeof tile.toggleFlag === "function") tile.toggleFlag();
+        else tile.is_flagged = false;
+      }
+      if (typeof tile.setValueOnly === "function") {
+        tile.setValueOnly(num);
+      } else if (typeof tile.setValue === "function") {
+        tile.setValue(num);
+      } else {
+        tile.is_covered = false;
+        tile.value = num;
+      }
+    },
+
+    async syncGridToAnalyser(grid, mines, opts = {}) {
+      const tolerant = opts.tolerant !== false;
+      if (!Array.isArray(grid) || grid.length === 0 || !Array.isArray(grid[0])) {
+        return { ok: false, message: "無效的盤面陣列", anomalies: 0 };
+      }
+
+      const rows = grid.length;
+      const cols = grid[0].length;
+      await this.ensureAnalyserMode();
+
+      let b = this.getBoard();
+      if (!b) {
+        return { ok: false, message: "未偵測到原版 Board 物件（請確認於 JSMinesweeper 頁面執行）", anomalies: 0 };
+      }
+
+      // 若原版棋盤尺寸與擷取尺寸不符，先同步尺寸並重建全未開盤面
+      const dims = this.getBoardDims(b);
+      const ctrl = this.findControls();
+      if (dims.width !== cols || dims.height !== rows || (mines > 0 && dims.mines !== mines)) {
+        if (ctrl.widthInp) ctrl.widthInp.value = String(cols);
+        if (ctrl.heightInp) ctrl.heightInp.value = String(rows);
+        if (ctrl.minesInp && mines > 0) ctrl.minesInp.value = String(mines);
+        if (ctrl.buildAllHiddenBtn) {
+          ctrl.buildAllHiddenBtn.click();
+          await Util.sleep(120);
+          b = this.getBoard();
+        }
+      }
+
+      if (!b) return { ok: false, message: "重建尺寸後無法取得 Board 物件", anomalies: 0 };
+
+      const anomalies = this.computeLocalAnomalies(grid);
+      const anomSet = new Set(anomalies.map((a) => `${a.r},${a.c}`));
+
+      let written = 0;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const tile = this.getTile(b, c, r);
+          if (!tile) continue;
+          const cellVal = tolerant && anomSet.has(`${r},${c}`) ? "H" : grid[r][c];
+          this.writeTileState(tile, cellVal);
+          written++;
+        }
+      }
+
+      const api = this.getApiHandles();
+      try {
+        if (api.updateMineCount) api.updateMineCount();
+      } catch (_) {}
+      try {
+        if (api.renderTiles && Array.isArray(b.tiles)) api.renderTiles(b.tiles);
+      } catch (err) {
+        return { ok: false, message: `renderTiles 繪製失敗: ${err.message || err}`, anomalies: anomalies.length };
+      }
+
+      try {
+        if (api.doAnalysis) api.doAnalysis();
+        else if (ctrl.analyseBtn) ctrl.analyseBtn.click();
+      } catch (err) {
+        return { ok: false, message: `已寫入 ${written} 格但分析失敗: ${err.message || err}`, anomalies: anomalies.length };
+      }
+
+      const warnTxt = anomalies.length > 0 ? `（容錯略過 ${anomalies.length} 格異常）` : "";
+      return {
+        ok: true,
+        message: `已同步 ${cols}×${rows}（寫入 ${written} 格）並觸發原版分析${warnTxt}`,
+        anomalies: anomalies.length
+      };
+    }
+  };
+
+  // ==========================================================================
+  // 3. 原版 JSM 全自動無限跑盤與 Solved 3BV / Clicks 統計
+  // ==========================================================================
+  const AutoRunner = {
+    running: false,
+    paused: false,
+    style: "efficiency",
+    delayMs: 80,
+    filterRange: "all",
+    records: Util.loadJson(STORAGE_RECORDS, []),
+    sessionStartIdx: 0,
+    pollTimer: null,
+    gameStartTs: 0,
+    lastClicks: 0,
+    gameFinishedHandled: false,
+
+    async start() {
+      if (this.running && !this.paused) return;
+      await JSMBridge.ensurePlayerMode();
+      JSMBridge.setStyle(this.style);
+
+      const ctrl = JSMBridge.findControls();
+      if (ctrl.autoPlayChk && !ctrl.autoPlayChk.checked) {
+        ctrl.autoPlayChk.click();
+      }
+
+      if (!this.running) {
+        this.sessionStartIdx = this.records.length;
+        this.running = true;
+        this.gameStartTs = performance.now();
+        this.gameFinishedHandled = false;
+        this.triggerNewGame();
+      }
+      this.paused = false;
+      UI.updateRunStatus();
+
+      clearInterval(this.pollTimer);
+      this.pollTimer = setInterval(() => this.tick(), 120);
+    },
+
+    pause() {
+      if (!this.running) return;
+      this.paused = !this.paused;
+      const ctrl = JSMBridge.findControls();
+      if (ctrl.autoPlayChk && ctrl.autoPlayChk.checked === this.paused) {
+        ctrl.autoPlayChk.click();
+      }
+      UI.updateRunStatus();
+    },
+
+    stop() {
+      this.running = false;
+      this.paused = false;
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+      const ctrl = JSMBridge.findControls();
+      if (ctrl.autoPlayChk && ctrl.autoPlayChk.checked) {
+        ctrl.autoPlayChk.click();
+      }
+      UI.updateRunStatus();
+    },
+
+    triggerNewGame() {
+      const api = JSMBridge.getApiHandles();
+      const ctrl = JSMBridge.findControls();
+      this.gameStartTs = performance.now();
+      this.gameFinishedHandled = false;
+      try {
+        if (ctrl.newGameBtn) ctrl.newGameBtn.click();
+        else if (api.doNewGame) api.doNewGame();
+        else if (api.newGame) api.newGame();
+      } catch (_) {}
+    },
+
+    readLiveMetrics(b) {
+      if (!b) return { solved3BV: 0, clicks: 0, eff: 0, won: false, lost: false };
+      const won = typeof b.isGameWon === "function" ? b.isGameWon() : Boolean(b.won || b.gameWon);
+      const lost = typeof b.isGameLost === "function" ? b.isGameLost() : Boolean(b.lost || b.gameLost || b.exploded);
+      const solved3BV = Number(b.solved3BV || b.value3BV || (typeof b.get3BV === "function" ? b.get3BV() : 0) || 0);
+      const clicks = Number(b.clicks || b.leftClicks || b.actions || 0);
+      const eff = clicks > 0 ? solved3BV / clicks : 0;
+      return { solved3BV, clicks, eff, won, lost };
+    },
+
+    tick() {
+      if (!this.running || this.paused) return;
+      const b = JSMBridge.getBoard();
+      if (!b) return;
+
+      const m = this.readLiveMetrics(b);
+      const elapsed = performance.now() - this.gameStartTs;
+      UI.updateLiveGameMetrics(m.solved3BV, m.clicks, m.eff, elapsed);
+
+      if ((m.won || m.lost) && !this.gameFinishedHandled) {
+        this.gameFinishedHandled = true;
+        this.records.push({
+          ts: Date.now(),
+          won: m.won,
+          solved3BV: m.solved3BV,
+          clicks: m.clicks,
+          eff: m.eff,
+          ms: Math.round(elapsed),
+          style: this.style
+        });
+        if (this.records.length > 2000) this.records.splice(0, this.records.length - 2000);
+        Util.saveJson(STORAGE_RECORDS, this.records);
+        UI.renderStats();
+
+        setTimeout(() => {
+          if (this.running && !this.paused) this.triggerNewGame();
+        }, Util.clamp(this.delayMs, 20, 3000));
+      }
+    },
+
+    getFilteredRecords() {
+      if (this.filterRange === "session") return this.records.slice(this.sessionStartIdx);
+      if (this.filterRange === "10") return this.records.slice(-10);
+      if (this.filterRange === "50") return this.records.slice(-50);
+      return this.records;
+    },
+
+    clearRecords() {
+      this.records = [];
+      this.sessionStartIdx = 0;
+      Util.saveJson(STORAGE_RECORDS, this.records);
+      UI.renderStats();
+    },
+
+    exportCsv() {
+      const rows = [["timestamp", "won", "solved3BV", "clicks", "efficiency", "ms", "style"]];
+      for (const r of this.records) {
+        rows.push([new Date(r.ts).toISOString(), r.won ? 1 : 0, r.solved3BV, r.clicks, (r.eff || 0).toFixed(4), r.ms, r.style]);
+      }
+      const blob = new Blob([rows.map((x) => x.join(",")).join("\n")], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `jsm_pro_stats_${Date.now()}.csv`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  };
+
+  // ==========================================================================
+  // 3.5 一鍵自動驗收診斷模組
+  // ==========================================================================
+  const SelfTest = {
+    lastReport: "",
+
+    async runAll() {
+      const lines = [];
+      const log = (tag, msg) => {
+        lines.push(`[${tag}] ${msg}`);
+        UI.setTestOutput(lines.join("\n"));
+      };
+
+      log("INFO", `JSM Pro Suite v${SUITE_VERSION} 一鍵自動驗收開始`);
+
+      // 1. 檢查原版 Board 與 API
+      const b = JSMBridge.getBoard();
+      const api = JSMBridge.getApiHandles();
+      const ctrl = JSMBridge.findControls();
+
+      if (b) {
+        const d = JSMBridge.getBoardDims(b);
+        const sampleTile = JSMBridge.getTile(b, 0, 0);
+        const tileKeys = sampleTile ? Object.keys(sampleTile).slice(0, 10).join(",") : "none";
+        log("PASS", `偵測到原版 Board (${d.width}×${d.height}, 雷=${d.mines}) | Tile欄位: ${tileKeys}`);
+      } else {
+        log("FAIL", "未偵測到原版 Board 物件（確認目前在 JSMinesweeper 網站內）");
+      }
+
+      log(
+        api.renderTiles && api.doAnalysis ? "PASS" : "WARN",
+        `API 偵測: renderTiles=${!!api.renderTiles}, doAnalysis=${!!api.doAnalysis}, updateMineCount=${!!api.updateMineCount}, analyseBtn=${!!ctrl.analyseBtn}`
+      );
+
+      // 2. 測試寫入 9x9 無矛盾測試盤面至 Analyser
+      if (b) {
+        const testGrid = Array.from({ length: 9 }, () => Array(9).fill("H"));
+        testGrid[0][0] = 0;
+        testGrid[0][1] = 1;
+        testGrid[1][0] = 0;
+        testGrid[1][1] = 1;
+        const syncRes = await JSMBridge.syncGridToAnalyser(testGrid, 10, { tolerant: true });
+        log(syncRes.ok ? "PASS" : "FAIL", `Analyser 寫入與分析測試: ${syncRes.message}`);
+      }
+
+      // 3. 合成圖卡驗證 HSV 分類準確度
+      const c = document.createElement("canvas");
+      c.width = 24;
+      c.height = 24;
+      const ctx = c.getContext("2d", { willReadFrequently: true });
+      const drawSample = (bg, fg, txt, raised) => {
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, 24, 24);
+        if (raised) {
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, 24, 3);
+          ctx.fillRect(0, 0, 3, 24);
+          ctx.fillStyle = "#666666";
+          ctx.fillRect(0, 21, 24, 3);
+          ctx.fillRect(21, 0, 3, 24);
+        }
+        if (txt) {
+          ctx.fillStyle = fg;
+          ctx.font = "bold 16px sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(txt, 12, 13);
+        }
+        const img = ctx.getImageData(0, 0, 24, 24);
+        return ScreenCapture.classifyTile(img.data, 24, 0, 0, 24, 24, 24);
+      };
+
+      const cases = [
+        ["H", drawSample("#c0c0c0", "", "", true)],
+        [0, drawSample("#bdbdbd", "", "", false)],
+        [1, drawSample("#bdbdbd", "#0000ff", "1", false)],
+        [2, drawSample("#bdbdbd", "#008000", "2", false)],
+        [3, drawSample("#bdbdbd", "#ff0000", "3", false)]
+      ];
+      const okCnt = cases.filter(([exp, got]) => exp === got).length;
+      log(okCnt === cases.length ? "PASS" : "WARN", `合成讀色分類驗收: ${okCnt}/${cases.length} (${cases.map(([e, g]) => `${e}->${g}`).join(", ")})`);
+
+      log("DONE", "驗收完成！若仍有異常請點「📋 複製測試報告」貼回對話。");
+      this.lastReport = lines.join("\n");
+    }
+  };
+
   // ==========================================================================
   // 4. 外部螢幕擷取、週期格線自動偵測、大視窗對齊編輯與色樣學習
   // ==========================================================================
@@ -68,7 +653,7 @@
           track.addEventListener("ended", () => this.stopShare());
         }
 
-        UI.setCapStatus("已連線外部畫面！建議點「🔍 放大對齊與編輯視窗」精準框選或按「🤖 自動偵測」", "#4ade80");
+        UI.setCapStatus("已連線外部畫面！建議點紫色「🔍 開啟放大對齊與盤面編輯視窗」精準框選或按「🤖 自動偵測」", "#4ade80");
         UI.syncRoiInputs();
         this.drawPreviewLoop();
       } catch (err) {
@@ -78,7 +663,7 @@
 
     stopShare() {
       this.autoSync = false;
-      clearInterval(this.syncTimer);
+      dropInterval(this.syncTimer);
       this.syncTimer = null;
       if (this.stream) {
         this.stream.getTracks().forEach((t) => t.stop());
@@ -91,15 +676,15 @@
 
     toggleAutoSync() {
       if (!this.stream) {
-        UI.setCapStatus("請先按「📡 開始分享螢幕/視窗」", "#fbbf24");
+        UI.setCapStatus("請先按「📡 開始分享螢幕」", "#fbbf24");
         return;
       }
       this.autoSync = !this.autoSync;
-      clearInterval(this.syncTimer);
+      dropInterval(this.syncTimer);
       this.syncTimer = null;
       if (this.autoSync) {
         const interval = Math.max(150, Math.round(1000 / Util.clamp(this.fps, 1, 6)));
-        this.syncTimer = setInterval(() => this.captureAndSync(false), interval);
+        this.syncTimer = addInterval(() => this.captureAndSync(false), interval);
         this.captureAndSync(true);
       }
       UI.updateCapButtons();
@@ -153,7 +738,7 @@
       this.setRoiPixels(p.x + dx, p.y + dy, p.w + dw, p.h + dh);
     },
 
-    // 週期性正方形網格全畫面自動偵測（大幅提升精準度，不受瀏覽器標題列與側邊欄干擾）
+    // 週期性正方形網格全畫面自動偵測（不受瀏覽器標題列與側邊欄干擾）
     autoDetectGrid() {
       const frame = this.grabFrame();
       if (!frame) {
@@ -202,7 +787,6 @@
         return;
       }
 
-      // 透過水平與垂直邊緣投影的自相關找出候選正方形格距
       const pitchScores = [];
       for (let d = sMin; d <= sMax; d++) {
         let ax = 0;
@@ -221,7 +805,6 @@
         candidatePitches.add(d);
         if (d > sMin * 2) candidatePitches.add(Math.round(d / 2));
       }
-      // 補入均勻候選格距，避免背景複雜時漏掉真實格距
       const spanStep = Math.max(1, Math.floor((sMax - sMin) / 10));
       for (let d = sMin; d <= sMax; d += spanStep) candidatePitches.add(d);
 
@@ -284,7 +867,6 @@
         const bh = Math.round(pitch * rows);
         if (bw >= sw - 2 || bh >= sh - 2) continue;
 
-        // 先在 1D 投影找出前 3 個最佳 X 與 Y 起點，再用 2D 網格對比度精準驗證
         const topX = [];
         for (let x0 = 1; x0 + bw < sw - 1; x0++) {
           let s = 0;
@@ -428,7 +1010,10 @@
         let bestSX = scoreX(curX, curW);
         for (let dx = -10; dx <= 10; dx++) {
           const sc = scoreX(curX + dx, curW);
-          if (sc > bestSX) { bestSX = sc; bestX = curX + dx; }
+          if (sc > bestSX) {
+            bestSX = sc;
+            bestX = curX + dx;
+          }
         }
         curX = bestX;
 
@@ -436,7 +1021,10 @@
         let bestSW = scoreX(curX, curW);
         for (let dw = -10; dw <= 10; dw++) {
           const sc = scoreX(curX, curW + dw);
-          if (sc > bestSW) { bestSW = sc; bestW = curW + dw; }
+          if (sc > bestSW) {
+            bestSW = sc;
+            bestW = curW + dw;
+          }
         }
         curW = bestW;
 
@@ -444,7 +1032,10 @@
         let bestSY = scoreY(curY, curH);
         for (let dy = -10; dy <= 10; dy++) {
           const sc = scoreY(curY + dy, curH);
-          if (sc > bestSY) { bestSY = sc; bestY = curY + dy; }
+          if (sc > bestSY) {
+            bestSY = sc;
+            bestY = curY + dy;
+          }
         }
         curY = bestY;
 
@@ -452,7 +1043,10 @@
         let bestSH = scoreY(curY, curH);
         for (let dh = -10; dh <= 10; dh++) {
           const sc = scoreY(curY, curH + dh);
-          if (sc > bestSH) { bestSH = sc; bestH = curH + dh; }
+          if (sc > bestSH) {
+            bestSH = sc;
+            bestH = curH + dh;
+          }
         }
         curH = bestH;
       }
@@ -490,7 +1084,6 @@
         return [data[idx], data[idx + 1], data[idx + 2]];
       };
 
-      // 多點立體邊框取樣，抗 1~2px 偏差
       let tlSum = 0;
       let brSum = 0;
       const pts = [0.1, 0.14, 0.18];
@@ -594,7 +1187,6 @@
       const height = heightOverride || Math.max(1, Math.floor(data.length / 4 / width));
       const f = this.extractCellFeature(data, width, height, x0, y0, cw, ch);
 
-      // 若使用者已於目前外部網站進行單格色樣學習，優先比對學習特徵
       const profKeys = Object.keys(this.colorProfiles || {});
       if (profKeys.length > 0) {
         let bestLbl = null;
@@ -646,7 +1238,6 @@
       const key = String(label);
       const prev = this.colorProfiles[key];
       if (Array.isArray(prev) && prev.length === feat.vec.length) {
-        // 移動平均融合新舊樣本
         this.colorProfiles[key] = prev.map((v, i) => v * 0.55 + feat.vec[i] * 0.45);
       } else {
         this.colorProfiles[key] = feat.vec;
@@ -706,7 +1297,6 @@
       const sig = grid.map((r) => r.join("")).join("|");
       if (!force) {
         if (sig === this.lastStableSig) return;
-        // 連續 2 幀一致防抖，避免游標劃過造成誤判同步
         if (sig === this.pendingSig) {
           this.pendingCount++;
         } else {
@@ -725,7 +1315,6 @@
       );
     },
 
-    // 繪製指定預覽畫布（同時支援側邊小預覽與放大對齊編輯大畫布）
     drawCanvas(canvas, isModal = false) {
       if (!canvas) return;
       const ctx = canvas.getContext("2d");
@@ -771,7 +1360,6 @@
         rh = this.roi.h * ch;
       }
 
-      // 繪製格線
       ctx.strokeStyle = isModal ? "rgba(56, 189, 248, 0.72)" : "rgba(56, 189, 248, 0.45)";
       ctx.lineWidth = isModal ? 1 : 0.7;
       for (let r = 1; r < this.rows; r++) {
@@ -789,7 +1377,6 @@
         ctx.stroke();
       }
 
-      // 疊加辨識結果標籤與矛盾紅框（在放大編輯視窗內特別清晰）
       if (this.showLabels && this.lastGrid && this.lastGrid.length === this.rows && this.lastGrid[0].length === this.cols) {
         const cellW = rw / this.cols;
         const cellH = rh / this.rows;
@@ -843,7 +1430,6 @@
         }
       }
 
-      // 繪製外紅框與 8 個拖曳縮放控制點
       ctx.strokeStyle = "#f43f5e";
       ctx.lineWidth = isModal ? 2.5 : 2;
       ctx.strokeRect(rx, ry, rw, rh);
@@ -884,7 +1470,6 @@
       });
     },
 
-    // 綁定互動畫布（支援點格學習、拖曳 8 控制點縮放、拖曳整框移動、或重拉新框）
     attachCanvasInteraction(canvas, isModal) {
       if (!canvas) return;
       const getRel = (ev) => {
@@ -920,7 +1505,6 @@
       canvas.addEventListener("mousedown", (ev) => {
         const p = getRel(ev);
 
-        // 點格學習／校正模式（或按住 Alt 點擊）
         if (isModal && (this.pickCellMode || this.zoomRoi || ev.altKey)) {
           let cellCol = -1;
           let cellRow = -1;
@@ -943,7 +1527,9 @@
           if (cellRow >= 0 && cellRow < this.rows && cellCol >= 0 && cellCol < this.cols) {
             this.selectedCell = { r: cellRow, c: cellCol };
             const curV = this.lastGrid && this.lastGrid[cellRow] ? this.lastGrid[cellRow][cellCol] : "?";
-            UI.setModalCellInfo(`已選取第 ${cellRow + 1} 列、第 ${cellCol + 1} 欄（目前辨識：${curV}）— 請按下方數字鍵或鍵盤 0~8 / F / H 學習正確值`);
+            UI.setModalCellInfo(
+              `已選取第 ${cellRow + 1} 列、第 ${cellCol + 1} 欄（目前辨識：${curV}）— 請按下方按鈕或鍵盤 0~8 / F / H 學習正確值`
+            );
             this.drawAllPreviews();
           }
           return;
@@ -975,52 +1561,181 @@
         canvas.style.cursor = curMap[m] || "crosshair";
       });
 
-      window.addEventListener("mousemove", (ev) => {
-        if (!this.dragState || this.dragState.canvas !== canvas) return;
-        const p = getRel(ev);
-        const { mode, start, orig } = this.dragState;
-        const dx = p.x - start.x;
-        const dy = p.y - start.y;
-        let x1 = orig.x;
-        let y1 = orig.y;
-        let x2 = orig.x + orig.w;
-        let y2 = orig.y + orig.h;
+      window.addEventListener(
+        "mousemove",
+        (ev) => {
+          if (!this.dragState || this.dragState.canvas !== canvas) return;
+          const p = getRel(ev);
+          const { mode, start, orig } = this.dragState;
+          const dx = p.x - start.x;
+          const dy = p.y - start.y;
+          let x1 = orig.x;
+          let y1 = orig.y;
+          let x2 = orig.x + orig.w;
+          let y2 = orig.y + orig.h;
 
-        if (mode === "new") {
-          x1 = Math.min(start.x, p.x);
-          y1 = Math.min(start.y, p.y);
-          x2 = Math.max(start.x, p.x);
-          y2 = Math.max(start.y, p.y);
-        } else if (mode === "move") {
-          const nx = Util.clamp(orig.x + dx, 0, 1 - orig.w);
-          const ny = Util.clamp(orig.y + dy, 0, 1 - orig.h);
-          x1 = nx;
-          y1 = ny;
-          x2 = nx + orig.w;
-          y2 = ny + orig.h;
-        } else {
-          if (mode.includes("w")) x1 = Util.clamp(orig.x + dx, 0, x2 - 0.03);
-          if (mode.includes("e")) x2 = Util.clamp(orig.x + orig.w + dx, x1 + 0.03, 1);
-          if (mode.includes("n")) y1 = Util.clamp(orig.y + dy, 0, y2 - 0.03);
-          if (mode.includes("s")) y2 = Util.clamp(orig.y + orig.h + dy, y1 + 0.03, 1);
-        }
+          if (mode === "new") {
+            x1 = Math.min(start.x, p.x);
+            y1 = Math.min(start.y, p.y);
+            x2 = Math.max(start.x, p.x);
+            y2 = Math.max(start.y, p.y);
+          } else if (mode === "move") {
+            const nx = Util.clamp(orig.x + dx, 0, 1 - orig.w);
+            const ny = Util.clamp(orig.y + dy, 0, 1 - orig.h);
+            x1 = nx;
+            y1 = ny;
+            x2 = nx + orig.w;
+            y2 = ny + orig.h;
+          } else {
+            if (mode.includes("w")) x1 = Util.clamp(orig.x + dx, 0, x2 - 0.03);
+            if (mode.includes("e")) x2 = Util.clamp(orig.x + orig.w + dx, x1 + 0.03, 1);
+            if (mode.includes("n")) y1 = Util.clamp(orig.y + dy, 0, y2 - 0.03);
+            if (mode.includes("s")) y2 = Util.clamp(orig.y + orig.h + dy, y1 + 0.03, 1);
+          }
 
-        this.roi = {
-          x: x1,
-          y: y1,
-          w: Math.max(0.03, x2 - x1),
-          h: Math.max(0.03, y2 - y1)
-        };
-        UI.syncRoiInputs();
-        this.drawAllPreviews();
-      });
+          this.roi = {
+            x: x1,
+            y: y1,
+            w: Math.max(0.03, x2 - x1),
+            h: Math.max(0.03, y2 - y1)
+          };
+          UI.syncRoiInputs();
+          this.drawAllPreviews();
+        },
+        listenerOpts
+      );
 
-      window.addEventListener("mouseup", () => {
-        if (!this.dragState || this.dragState.canvas !== canvas) return;
-        this.dragState = null;
-        Util.saveJson(STORAGE_CALIB, this.roi);
-        this.refreshPreviewOnly();
-      });
+      window.addEventListener(
+        "mouseup",
+        () => {
+          if (!this.dragState || this.dragState.canvas !== canvas) return;
+          this.dragState = null;
+          Util.saveJson(STORAGE_CALIB, this.roi);
+          this.refreshPreviewOnly();
+        },
+        listenerOpts
+      );
+    }
+  };
+
+  // ==========================================================================
+  // 5. 一鍵自動驗收測試模組
+  // ==========================================================================
+  const SelfTest = {
+    lastReport: "",
+
+    async runAll() {
+      const lines = [];
+      const log = (s) => {
+        lines.push(s);
+        this.lastReport = lines.join("\n");
+        UI.setTestOutput(this.lastReport);
+      };
+
+      log(`=== JSM Pro Suite 自動驗收測試 (v${SUITE_VERSION}) ===`);
+      log(`時間: ${new Date().toLocaleString()}`);
+      log(`網址: ${location.href}`);
+
+      // Test 1: 偵測原版 Board、Tile 方法與 API
+      const b = JSMBridge.getBoard();
+      const api = JSMBridge.getApiHandles();
+      const ctrl = JSMBridge.findControls();
+      if (b) {
+        const d = JSMBridge.getBoardDims(b);
+        const t0 = JSMBridge.getTile(b, 0, 0);
+        const tProto = t0 ? Object.getOwnPropertyNames(Object.getPrototypeOf(t0)).slice(0, 14).join(",") : "null";
+        log(`[PASS] 測試1 Board連線: ${d.width}x${d.height} (雷=${d.mines})`);
+        log(`       Tile原型方法: ${tProto}`);
+      } else {
+        log(`[FAIL] 測試1 Board連線: 未偵測到原版 Board 物件`);
+      }
+      log(
+        `       API狀態: renderTiles=${api.renderTiles ? "OK" : "無"} | doAnalysis=${api.doAnalysis ? "OK" : "無"} | updateMineCount=${api.updateMineCount ? "OK" : "無"}`
+      );
+      log(
+        `       按鈕綁定: NewGame=${ctrl.newGameBtn ? "OK" : "無"} | Analyse=${ctrl.analyseBtn ? "OK" : "無"} | Style=${ctrl.styleSelect ? "OK" : "無"} | Overlay=${ctrl.overlaySelect ? "OK" : "無"}`
+      );
+
+      // Test 2: 合成 11 種標準 3D 格子圖卡驗證 HSV 讀色準確率
+      try {
+        const c = document.createElement("canvas");
+        c.width = 330;
+        c.height = 30;
+        const ctx = c.getContext("2d", { willReadFrequently: true });
+        const samples = [
+          { lbl: "H", raised: true, fg: null },
+          { lbl: "F", raised: true, fg: "#ff1010", pole: true },
+          { lbl: 0, raised: false, fg: null },
+          { lbl: 1, raised: false, fg: "#0000ff" },
+          { lbl: 2, raised: false, fg: "#008000" },
+          { lbl: 3, raised: false, fg: "#ff0000" },
+          { lbl: 4, raised: false, fg: "#000080" },
+          { lbl: 5, raised: false, fg: "#800000" },
+          { lbl: 6, raised: false, fg: "#008080" },
+          { lbl: 7, raised: false, fg: "#000000" },
+          { lbl: 8, raised: false, fg: "#787878" }
+        ];
+        samples.forEach((s, i) => {
+          const x = i * 30;
+          ctx.fillStyle = "#c0c0c0";
+          ctx.fillRect(x, 0, 30, 30);
+          if (s.raised) {
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(x, 0, 30, 3);
+            ctx.fillRect(x, 0, 3, 30);
+            ctx.fillStyle = "#7b7b7b";
+            ctx.fillRect(x, 27, 30, 3);
+            ctx.fillRect(x + 27, 0, 3, 30);
+          } else {
+            ctx.strokeStyle = "#808080";
+            ctx.strokeRect(x + 0.5, 0.5, 29, 29);
+          }
+          if (s.pole) {
+            ctx.fillStyle = "#000000";
+            ctx.fillRect(x + 14, 8, 3, 14);
+            ctx.fillStyle = s.fg;
+            ctx.fillRect(x + 8, 7, 10, 8);
+          } else if (s.fg) {
+            ctx.fillStyle = s.fg;
+            ctx.font = "bold 20px sans-serif";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText(String(s.lbl), x + 15, 16);
+          }
+        });
+        const img = ctx.getImageData(0, 0, 330, 30);
+        const savedProf = ScreenCapture.colorProfiles;
+        ScreenCapture.colorProfiles = {};
+        let okCnt = 0;
+        const fails = [];
+        samples.forEach((s, i) => {
+          const got = ScreenCapture.classifyTile(img.data, 330, i * 30, 0, 30, 30, 30);
+          if (got === s.lbl) okCnt++;
+          else fails.push(`${s.lbl}->${got}`);
+        });
+        ScreenCapture.colorProfiles = savedProf;
+        log(
+          `[${okCnt >= 10 ? "PASS" : "WARN"}] 測試2 預設HSV讀色分類: ${okCnt}/11 正確${fails.length ? " (誤差: " + fails.join(", ") + ")" : ""}`
+        );
+      } catch (err) {
+        log(`[FAIL] 測試2 HSV讀色異常: ${err.message || err}`);
+      }
+
+      // Test 3: 測試 Analyser 同步寫入與觸發分析
+      if (b) {
+        const d = JSMBridge.getBoardDims(b);
+        const testGrid = Array.from({ length: d.height }, () => Array(d.width).fill("H"));
+        testGrid[0][0] = 0;
+        testGrid[0][1] = 1;
+        testGrid[1][0] = 1;
+        testGrid[1][1] = 1;
+        const syncRes = await JSMBridge.syncGridToAnalyser(testGrid, d.mines || 99, { tolerant: true });
+        log(`[${syncRes.ok ? "PASS" : "FAIL"}] 測試3 Analyser同步寫入: ${syncRes.message}`);
+      } else {
+        log(`[SKIP] 測試3 Analyser同步寫入: 因未偵測到 Board 略過`);
+      }
+
+      log(`=== 驗收完成 ===`);
     }
   };
 
@@ -1238,7 +1953,6 @@
         }
         .jp-hidden { display: none !important; }
 
-        /* 高清放大對齊與盤面編輯視窗 */
         #jsm-cap-modal {
           position: fixed !important;
           inset: 0 !important;
@@ -1344,7 +2058,6 @@
           <button class="jp-tab-btn" data-tab="diag">🔧 診斷</button>
         </div>
         <div class="jp-body">
-          <!-- 分頁 1：全自動跑盤 -->
           <div id="jp-pane-run" class="jp-pane" style="display:flex;flex-direction:column;gap:10px;">
             <div class="jp-card">
               <div class="jp-card-title">
@@ -1405,7 +2118,6 @@
             </div>
           </div>
 
-          <!-- 分頁 2：即時螢幕擷取 -->
           <div id="jp-pane-cap" class="jp-pane jp-hidden" style="display:flex;flex-direction:column;gap:10px;">
             <div class="jp-card">
               <div class="jp-card-title"><span>📺 外部盤面擷取 ➔ 送入原版 JSM</span></div>
@@ -1435,7 +2147,6 @@
             </div>
           </div>
 
-          <!-- 分頁 3：原版快速控制 -->
           <div id="jp-pane-ctrl" class="jp-pane jp-hidden" style="display:flex;flex-direction:column;gap:10px;">
             <div class="jp-card">
               <div class="jp-card-title"><span>⚡ 原版 JSMinesweeper 快捷同步</span></div>
@@ -1457,7 +2168,6 @@
             </div>
           </div>
 
-          <!-- 分頁 4：診斷與一鍵自動驗收 -->
           <div id="jp-pane-diag" class="jp-pane jp-hidden" style="display:flex;flex-direction:column;gap:10px;">
             <div class="jp-card">
               <div class="jp-card-title"><span>🧪 一鍵自動驗收測試</span></div>
@@ -1472,7 +2182,6 @@
       `;
       document.body.appendChild(root);
 
-      // 建立高清放大對齊與盤面編輯視窗 Modal
       const modal = document.createElement("div");
       modal.id = "jsm-cap-modal";
       modal.className = "jp-hidden";
@@ -1558,7 +2267,12 @@
       this.bindEvents();
       this.renderStats();
       this.refreshConnectionBadge();
-      setInterval(() => this.refreshConnectionBadge(), 1500);
+      const badgeTimer = setInterval(() => this.refreshConnectionBadge(), 1500);
+      window.__JSM_PRO_CLEANUP__ = () => {
+        clearInterval(badgeTimer);
+        AutoRunner.stop();
+        ScreenCapture.stopShare();
+      };
     },
 
     applyPanelLayout() {
@@ -1570,7 +2284,10 @@
         root.classList.add("jp-floating");
         const w = Util.clamp(Number(lay.width) || 440, 340, Math.min(920, window.innerWidth - 20));
         const h = Util.clamp(Number(lay.height) || 720, 380, window.innerHeight - 20);
-        const left = lay.left !== null ? Util.clamp(lay.left, 8, Math.max(8, window.innerWidth - w - 8)) : Math.max(8, window.innerWidth - w - 16);
+        const left =
+          lay.left !== null
+            ? Util.clamp(lay.left, 8, Math.max(8, window.innerWidth - w - 8))
+            : Math.max(8, window.innerWidth - w - 16);
         const top = Util.clamp(Number(lay.top) || 20, 8, Math.max(8, window.innerHeight - h - 8));
         root.style.width = `${w}px`;
         root.style.height = `${h}px`;
@@ -1627,49 +2344,53 @@
         this.applyPanelLayout();
       });
 
-      // 浮動視窗標題列拖曳移動
       let panelDrag = null;
       $("jp-drag-header").addEventListener("mousedown", (ev) => {
         if (!this.layout.floating || ev.target.closest("button")) return;
         const rect = $("jsm-pro-root").getBoundingClientRect();
         panelDrag = { mode: "move", sx: ev.clientX, sy: ev.clientY, origL: rect.left, origT: rect.top };
       });
-      // 左邊緣拖曳調整寬度
       $("jsm-pro-resize-left").addEventListener("mousedown", (ev) => {
         const rect = $("jsm-pro-root").getBoundingClientRect();
         panelDrag = { mode: "left", sx: ev.clientX, origW: rect.width, origL: rect.left };
         ev.preventDefault();
       });
-      // 浮動模式右下角拖曳縮放
       $("jsm-pro-resize-br").addEventListener("mousedown", (ev) => {
         const rect = $("jsm-pro-root").getBoundingClientRect();
         panelDrag = { mode: "br", sx: ev.clientX, sy: ev.clientY, origW: rect.width, origH: rect.height };
         ev.preventDefault();
       });
-      window.addEventListener("mousemove", (ev) => {
-        if (!panelDrag) return;
-        if (panelDrag.mode === "move") {
-          this.layout.left = panelDrag.origL + (ev.clientX - panelDrag.sx);
-          this.layout.top = panelDrag.origT + (ev.clientY - panelDrag.sy);
-        } else if (panelDrag.mode === "left") {
-          const dx = ev.clientX - panelDrag.sx;
-          this.layout.width = panelDrag.origW - dx;
-          if (this.layout.floating) this.layout.left = panelDrag.origL + dx;
-        } else if (panelDrag.mode === "br") {
-          this.layout.width = panelDrag.origW + (ev.clientX - panelDrag.sx);
-          this.layout.height = panelDrag.origH + (ev.clientY - panelDrag.sy);
-        }
-        this.applyPanelLayout();
-      });
-      window.addEventListener("mouseup", () => {
-        panelDrag = null;
-      });
+      window.addEventListener(
+        "mousemove",
+        (ev) => {
+          if (!panelDrag) return;
+          if (panelDrag.mode === "move") {
+            this.layout.left = panelDrag.origL + (ev.clientX - panelDrag.sx);
+            this.layout.top = panelDrag.origT + (ev.clientY - panelDrag.sy);
+          } else if (panelDrag.mode === "left") {
+            const dx = ev.clientX - panelDrag.sx;
+            this.layout.width = panelDrag.origW - dx;
+            if (this.layout.floating) this.layout.left = panelDrag.origL + dx;
+          } else if (panelDrag.mode === "br") {
+            this.layout.width = panelDrag.origW + (ev.clientX - panelDrag.sx);
+            this.layout.height = panelDrag.origH + (ev.clientY - panelDrag.sy);
+          }
+          this.applyPanelLayout();
+        },
+        listenerOpts
+      );
+      window.addEventListener(
+        "mouseup",
+        () => {
+          panelDrag = null;
+        },
+        listenerOpts
+      );
 
       document.querySelectorAll("#jsm-pro-root .jp-tab-btn").forEach((btn) => {
         btn.addEventListener("click", () => this.switchTab(btn.dataset.tab));
       });
 
-      // 跑盤事件
       $("jp-style-sel").addEventListener("change", (e) => {
         AutoRunner.style = e.target.value;
         JSMBridge.setStyle(AutoRunner.style);
@@ -1692,7 +2413,6 @@
         });
       });
 
-      // 擷取事件
       $("jp-cap-share").addEventListener("click", () => ScreenCapture.startShare());
       $("jp-cap-stop").addEventListener("click", () => ScreenCapture.stopShare());
       $("jp-cap-open-modal").addEventListener("click", () => this.openCaptureModal(true));
@@ -1715,11 +2435,9 @@
         ScreenCapture.tolerant = Boolean(e.target.checked);
       });
 
-      // 同時綁定小預覽畫布與大編輯畫布的 8 控制點拖曳互動
       ScreenCapture.attachCanvasInteraction($("jsm-cap-preview"), false);
       ScreenCapture.attachCanvasInteraction($("jsm-cap-modal-canvas"), true);
 
-      // 大編輯視窗按鈕事件
       $("jp-m-close").addEventListener("click", () => this.openCaptureModal(false));
       $("jp-m-auto").addEventListener("click", () => ScreenCapture.autoDetectGrid());
       $("jp-m-snap").addEventListener("click", () => ScreenCapture.snapRoiToGrid(false));
@@ -1744,7 +2462,6 @@
         $("jp-m-pick").classList.toggle("jp-btn-amber", ScreenCapture.pickCellMode);
       });
 
-      // 像素輸入框即時調整紅框
       const applyRoiFromInputs = () => {
         const x = Number($("jp-roi-x").value) || 0;
         const y = Number($("jp-roi-y").value) || 0;
@@ -1773,37 +2490,39 @@
         });
       });
 
-      // 開啟大編輯視窗時支援鍵盤方向鍵微調 1px 與 0~8/F/H 快速學習
-      window.addEventListener("keydown", (ev) => {
-        if (!ScreenCapture.modalOpen) return;
-        if (ev.target && /input|textarea|select/i.test(ev.target.tagName)) return;
-        if (ev.key === "Escape") {
-          this.openCaptureModal(false);
-          return;
-        }
-        const step = ev.ctrlKey ? 5 : 1;
-        if (ev.key === "ArrowUp") {
-          ev.preventDefault();
-          ScreenCapture.nudgeRoi(0, ev.shiftKey ? 0 : -step, 0, ev.shiftKey ? -step : 0);
-        } else if (ev.key === "ArrowDown") {
-          ev.preventDefault();
-          ScreenCapture.nudgeRoi(0, ev.shiftKey ? 0 : step, 0, ev.shiftKey ? step : 0);
-        } else if (ev.key === "ArrowLeft") {
-          ev.preventDefault();
-          ScreenCapture.nudgeRoi(ev.shiftKey ? 0 : -step, 0, ev.shiftKey ? -step : 0, 0);
-        } else if (ev.key === "ArrowRight") {
-          ev.preventDefault();
-          ScreenCapture.nudgeRoi(ev.shiftKey ? 0 : step, 0, ev.shiftKey ? step : 0, 0);
-        } else if (ScreenCapture.selectedCell) {
-          const k = ev.key.toUpperCase();
-          if (/^[0-8FH]$/.test(k)) {
-            ev.preventDefault();
-            ScreenCapture.learnCell(ScreenCapture.selectedCell.r, ScreenCapture.selectedCell.c, k);
+      window.addEventListener(
+        "keydown",
+        (ev) => {
+          if (!ScreenCapture.modalOpen) return;
+          if (ev.target && /input|textarea|select/i.test(ev.target.tagName)) return;
+          if (ev.key === "Escape") {
+            this.openCaptureModal(false);
+            return;
           }
-        }
-      });
+          const step = ev.ctrlKey ? 5 : 1;
+          if (ev.key === "ArrowUp") {
+            ev.preventDefault();
+            ScreenCapture.nudgeRoi(0, ev.shiftKey ? 0 : -step, 0, ev.shiftKey ? -step : 0);
+          } else if (ev.key === "ArrowDown") {
+            ev.preventDefault();
+            ScreenCapture.nudgeRoi(0, ev.shiftKey ? 0 : step, 0, ev.shiftKey ? step : 0);
+          } else if (ev.key === "ArrowLeft") {
+            ev.preventDefault();
+            ScreenCapture.nudgeRoi(ev.shiftKey ? 0 : -step, 0, ev.shiftKey ? -step : 0, 0);
+          } else if (ev.key === "ArrowRight") {
+            ev.preventDefault();
+            ScreenCapture.nudgeRoi(ev.shiftKey ? 0 : step, 0, ev.shiftKey ? step : 0, 0);
+          } else if (ScreenCapture.selectedCell) {
+            const k = ev.key.toUpperCase();
+            if (/^[0-8FH]$/.test(k)) {
+              ev.preventDefault();
+              ScreenCapture.learnCell(ScreenCapture.selectedCell.r, ScreenCapture.selectedCell.c, k);
+            }
+          }
+        },
+        listenerOpts
+      );
 
-      // 原版控制事件
       $("jp-ctrl-player").addEventListener("click", () => JSMBridge.ensurePlayerMode());
       $("jp-ctrl-analyser").addEventListener("click", () => JSMBridge.ensureAnalyserMode());
       $("jp-ctrl-analyse").addEventListener("click", () => {
@@ -1819,7 +2538,6 @@
         btn.addEventListener("click", () => JSMBridge.setOverlay(btn.dataset.ov));
       });
 
-      // 診斷事件
       $("jp-test-run").addEventListener("click", () => SelfTest.runAll());
       $("jp-test-copy").addEventListener("click", async () => {
         const text = SelfTest.lastReport || $("jp-test-out").textContent || "";
@@ -1920,15 +2638,25 @@
 
     setCapStatus(msg, color = "#38bdf8") {
       const el = document.getElementById("jp-cap-status");
-      if (!el) return;
-      el.textContent = msg;
-      el.style.color = color;
+      if (el) {
+        el.textContent = msg;
+        el.style.color = color;
+      }
     },
 
     setTestOutput(text) {
       const el = document.getElementById("jp-test-out");
       if (el) el.textContent = text;
     }
+  };
+
+  // 註冊清理函式，供下次直接貼入新版時自動卸載舊實例
+  window.__JSM_PRO_SUITE_CLEANUP__ = () => {
+    AutoRunner.stop();
+    ScreenCapture.stopShare();
+    activeIntervals.forEach((id) => clearInterval(id));
+    activeIntervals.clear();
+    if (cleanupAC) cleanupAC.abort();
   };
 
   // ==========================================================================

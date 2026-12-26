@@ -2,7 +2,7 @@
   "use strict";
 
   // JSMinesweeper Pro Suite (GitHub Pages) | Version: 2026.12.23-2338
-  const SUITE_VERSION = "2026.12.26-1451";
+  const SUITE_VERSION = "2026.12.26-1523";
   const IS_STANDALONE = Boolean(window.__JSM_PRO_STANDALONE__);
 
   // 支援熱更新：若頁面已載入舊版面板，先清理舊 DOM、事件與計時器再掛載新版
@@ -1462,14 +1462,15 @@
       const src = this.getMediaSource();
       const vw = src ? src.w : 1920;
       const vh = src ? src.h : 1080;
-      return {
-        vw,
-        vh,
-        x: Math.round(this.roi.x * vw),
-        y: Math.round(this.roi.y * vh),
-        w: Math.max(16, Math.round(this.roi.w * vw)),
-        h: Math.max(16, Math.round(this.roi.h * vh))
-      };
+      const fx = Util.clamp(this.roi.x * vw, 0, Math.max(0, vw - 16));
+      const fy = Util.clamp(this.roi.y * vh, 0, Math.max(0, vh - 16));
+      const fw = Util.clamp(this.roi.w * vw, 16, vw - fx);
+      const fh = Util.clamp(this.roi.h * vh, 16, vh - fy);
+      const x = Math.floor(fx);
+      const y = Math.floor(fy);
+      const w = Math.max(16, Math.min(vw - x, Math.ceil(fx + fw) - x));
+      const h = Math.max(16, Math.min(vh - y, Math.ceil(fy + fh) - y));
+      return { vw, vh, x, y, w, h, fx, fy, fw, fh };
     },
 
     setRoiPixels(x, y, w, h) {
@@ -1884,27 +1885,431 @@
         return;
       }
 
-      // 先設 ROI，再以 1:1 原始解析度做紅框內精確格數核對（僅於最後統一更新一次雷數，避免中途覆蓋原始 preset 狀態）
+      // 進入 1:1 原始解析度「亞像素格距＋3D斜角有號鎖縫＋開空邊緣補齊」精修階段，徹底消除長距離累積錯位與開空邊緣截斷！
       const prevColsSaved = this.cols;
       const prevRowsSaved = this.rows;
       const prevMinesSaved = this.mines;
-      this.setRoiPixels(
-        best.x0 * step,
-        best.y0 * step,
-        Math.round(best.pitch * best.cols * step),
-        Math.round(best.pitch * best.rows * step)
-      );
-      const refined = this.detectDimsInRoi(true);
-      const finalCols = refined ? refined.cols : best.cols;
-      const finalRows = refined ? refined.rows : best.rows;
-      const finalPitch = refined ? refined.pitch : best.pitch * step;
+      const roughX = best.x0 * step;
+      const roughY = best.y0 * step;
+      const roughW = best.pitch * best.cols * step;
+      const roughH = best.pitch * best.rows * step;
+      const subRef = this.refineSubPixelBoard(frame, roughX, roughY, roughW, roughH, best.pitch * step, false);
+
+      let finalCols = best.cols;
+      let finalRows = best.rows;
+      let finalPitch = best.pitch * step;
+      let fitPct = 0;
+
+      if (subRef) {
+        this.setRoiPixels(subRef.x, subRef.y, subRef.w, subRef.h);
+        finalCols = subRef.cols;
+        finalRows = subRef.rows;
+        finalPitch = (subRef.pitchX + subRef.pitchY) * 0.5;
+        fitPct = subRef.fitPct;
+        this.lastFitScore = fitPct;
+      } else {
+        this.setRoiPixels(roughX, roughY, Math.round(roughW), Math.round(roughH));
+        const refined = this.detectDimsInRoi(true);
+        if (refined) {
+          finalCols = refined.cols;
+          finalRows = refined.rows;
+          finalPitch = refined.pitch;
+        }
+        this.snapRoiToGrid(true);
+        fitPct = this.lastFitScore || 0;
+      }
+
       this.cols = prevColsSaved;
       this.rows = prevRowsSaved;
       this.mines = prevMinesSaved;
-      const statusMsg = this.applyDetectedDims(finalCols, finalRows, finalPitch, "全畫面自動辨識盤面");
-      this.snapRoiToGrid(true);
+      const statusMsg = this.applyDetectedDims(finalCols, finalRows, finalPitch, "亞像素自動辨識");
       this.refreshPreviewOnly();
-      UI.setCapStatus(`✅ ${statusMsg}！若微差 1~2px 可按「🔍 放大對齊視窗」微調`, "#4ade80");
+      const fitTxt = fitPct > 0 ? `｜貼合度 ${fitPct}%` : "";
+      UI.setCapStatus(`✅ ${statusMsg}${fitTxt}！`, fitPct >= 75 || fitPct === 0 ? "#4ade80" : "#fbbf24");
+    },
+
+    // =========================================================================
+    // 1:1 亞像素梳狀濾波＋3D斜角有號鎖縫＋開空邊緣補齊精修器（解決縮放累積誤差／2~3px斜角誤鎖／開空邊界漏切）
+    // =========================================================================
+    refineSubPixelBoard(frame, roughX, roughY, roughW, roughH, pitchHint, lockDims = false) {
+      const { vw, vh, ctx } = frame;
+      const pHint = Util.clamp(pitchHint || Math.min(roughW / Math.max(5, this.cols), roughH / Math.max(5, this.rows)), 7.5, 100);
+      const pad = lockDims ? Math.round(Util.clamp(pHint * 1.15, 28, 48)) : Math.round(Util.clamp(pHint * 14, 120, Math.max(vw, vh)));
+      const px0 = Math.max(0, Math.floor(roughX - pad));
+      const py0 = Math.max(0, Math.floor(roughY - pad));
+      const px1 = Math.min(vw, Math.ceil(roughX + roughW + pad));
+      const py1 = Math.min(vh, Math.ceil(roughY + roughH + pad));
+      const pw = px1 - px0;
+      const ph = py1 - py0;
+      if (pw < 40 || ph < 40) return null;
+
+      const data = ctx.getImageData(px0, py0, pw, ph).data;
+      const gray = new Float32Array(pw * ph);
+      for (let i = 0, j = 0; i < gray.length; i++, j += 4) {
+        gray[i] = data[j] * 0.299 + data[j + 1] * 0.587 + data[j + 2] * 0.114;
+      }
+
+      const gx = new Float32Array(pw * ph);
+      const gy = new Float32Array(pw * ph);
+      for (let y = 1; y < ph - 1; y++) {
+        const off = y * pw;
+        for (let x = 1; x < pw - 1; x++) {
+          const i = off + x;
+          gx[i] = Math.min(64, Math.abs(gray[i] - gray[i - 1]));
+          gy[i] = Math.min(64, Math.abs(gray[i] - gray[i - pw]));
+        }
+      }
+
+      const rx0 = Util.clamp(roughX - px0, 2, pw - 4);
+      const ry0 = Util.clamp(roughY - py0, 2, ph - 4);
+      const rx1 = Util.clamp(roughX + roughW - px0, rx0 + 16, pw - 2);
+      const ry1 = Util.clamp(roughY + roughH - py0, ry0 + 16, ph - 2);
+
+      // 沿粗略核心區計算 1D 無號邊緣剖面與「暗→亮有號跳變剖面」（3D 磚塊真正接縫處呈唯一正峰值！）
+      const colE = new Float32Array(pw);
+      const colSigned = new Float32Array(pw);
+      const yStep = Math.max(1, Math.floor((ry1 - ry0) / 140));
+      let yCnt = 0;
+      for (let y = Math.floor(ry0 + 2); y < Math.ceil(ry1 - 2); y += yStep) {
+        const off = y * pw;
+        yCnt++;
+        for (let x = 2; x < pw - 2; x++) {
+          const d = gx[off + x];
+          if (d >= 6) colE[x] += d;
+          colSigned[x] += gray[off + x + 1] - gray[off + x - 1];
+        }
+      }
+      for (let x = 0; x < pw; x++) {
+        colE[x] /= Math.max(1, yCnt);
+        colSigned[x] /= Math.max(1, yCnt);
+      }
+
+      const rowE = new Float32Array(ph);
+      const rowSigned = new Float32Array(ph);
+      const xStep = Math.max(1, Math.floor((rx1 - rx0) / 140));
+      let xCnt = 0;
+      for (let x = Math.floor(rx0 + 2); x < Math.ceil(rx1 - 2); x += xStep) {
+        xCnt++;
+        for (let y = 2; y < ph - 2; y++) {
+          const i = y * pw + x;
+          const d = gy[i];
+          if (d >= 6) rowE[y] += d;
+          rowSigned[y] += gray[i + pw] - gray[i - pw];
+        }
+      }
+      for (let y = 0; y < ph; y++) {
+        rowE[y] /= Math.max(1, xCnt);
+        rowSigned[y] /= Math.max(1, xCnt);
+      }
+
+      const sampleLin = (arr, pos, len) => {
+        const p = Util.clamp(pos, 1, len - 2.001);
+        const i0 = Math.floor(p);
+        const f = p - i0;
+        return arr[i0] * (1 - f) + arr[i0 + 1] * f;
+      };
+
+      const scoreComb = (edgeArr, len, span0, span1, p, phi) => {
+        const kStart = Math.ceil((span0 - phi - 1) / p);
+        const kEnd = Math.floor((span1 - phi + 1) / p);
+        const nLines = kEnd - kStart + 1;
+        if (nLines < 4) return -1e9;
+        const vals = [];
+        let lSum = 0;
+        let mSum = 0;
+        let mCnt = 0;
+        const useWide = p >= 14;
+        for (let k = kStart; k <= kEnd; k++) {
+          const x = phi + k * p;
+          let v = sampleLin(edgeArr, x, len);
+          if (useWide) {
+            v = Math.max(v, sampleLin(edgeArr, x - 0.6, len), sampleLin(edgeArr, x + 0.6, len));
+          }
+          vals.push(v);
+          lSum += v;
+          if (k < kEnd) {
+            mSum += sampleLin(edgeArr, x + p * 0.5, len);
+            mCnt++;
+          }
+        }
+        vals.sort((a, b) => a - b);
+        const p25 = vals[Math.floor(vals.length * 0.25)] || 0;
+        return (lSum / nLines) * 0.45 + p25 * 0.55 - (mSum / Math.max(1, mCnt)) * 0.95;
+      };
+
+      const fitSubPixelAxis = (edgeArr, signedArr, len, span0, span1, hint) => {
+        const candP = [];
+        const lo = Math.max(7.5, hint * 0.86);
+        const hi = Math.min(100, hint * 1.14);
+        for (let p = lo; p <= hi; p += 0.25) candP.push(p);
+        // 同步檢查 1/2 與 1/3 基頻，避免粗檢誤中諧波
+        if (hint / 2 >= 7.5) {
+          for (let p = Math.max(7.5, hint / 2 - 0.8); p <= hint / 2 + 0.8; p += 0.25) candP.push(p);
+        }
+
+        let best = { score: -1e9, p: hint, phi: span0 % hint };
+        const pScores = [];
+        for (const p of candP) {
+          const phiStep = Math.max(0.45, p / 44);
+          let bPhi = 0;
+          let bSc = -1e9;
+          for (let phi = 0; phi < p; phi += phiStep) {
+            const sc = scoreComb(edgeArr, len, span0, span1, p, phi);
+            if (sc > bSc) {
+              bSc = sc;
+              bPhi = phi;
+            }
+          }
+          pScores.push({ p, phi: bPhi, score: bSc });
+        }
+
+        // 對候選格距套用整數倍諧波抑制（若存在一半格距且對比度 >= 58%，優先選更細的真實格距）
+        for (const item of pScores) {
+          let pen = 1.0;
+          for (let m = 2; m <= 5; m++) {
+            const halfP = item.p / m;
+            if (halfP < 7.5) break;
+            const sub = pScores.find((q) => Math.abs(q.p - halfP) <= 0.35);
+            if (sub && sub.score > item.score * 0.58 && sub.score > 1.2) {
+              pen = 0.25;
+              break;
+            }
+          }
+          const adj = item.score * pen;
+          if (adj > best.score) best = { score: adj, rawScore: item.score, p: item.p, phi: item.phi };
+        }
+        if (best.score <= -1e8) return null;
+
+        // 精細亞像素掃描（0.04px 格距 × 0.15px 相位）
+        let fineP = best.p;
+        let finePhi = best.phi;
+        let fineSc = scoreComb(edgeArr, len, span0, span1, fineP, finePhi);
+        for (let dp = -0.36; dp <= 0.36; dp += 0.04) {
+          const p = best.p + dp;
+          if (p < 7.5) continue;
+          for (let dphi = -0.75; dphi <= 0.75; dphi += 0.15) {
+            const phi = ((best.phi + dphi) % p + p) % p;
+            const sc = scoreComb(edgeArr, len, span0, span1, p, phi);
+            if (sc > fineSc) {
+              fineSc = sc;
+              fineP = p;
+              finePhi = phi;
+            }
+          }
+        }
+
+        // 3D 斜角「有號接縫鎖定」：在 ±min(3.5px, 0.22p) 內找 暗→亮 正跳變唯一峰值，消除 2~3px 斜角誤鎖！
+        const maxShift = Math.min(3.5, fineP * 0.22);
+        const kStart = Math.ceil((span0 - finePhi - 1) / fineP);
+        const kEnd = Math.floor((span1 - finePhi + 1) / fineP);
+        const nL = Math.max(1, kEnd - kStart + 1);
+        let bestSigned = -1e9;
+        let bestSignedDelta = 0;
+        let bestEdgeAtSigned = 0;
+        for (let d = -maxShift; d <= maxShift + 1e-6; d += 0.25) {
+          let sSum = 0;
+          let eSum = 0;
+          for (let k = kStart; k <= kEnd; k++) {
+            const x = finePhi + d + k * fineP;
+            sSum += sampleLin(signedArr, x, len);
+            eSum += sampleLin(edgeArr, x, len);
+          }
+          const sAvg = sSum / nL;
+          const eAvg = eSum / nL;
+          const combVal = sAvg * 1.1 + eAvg * 0.35;
+          if (sAvg > 10 && combVal > bestSigned) {
+            bestSigned = combVal;
+            bestSignedDelta = d;
+            bestEdgeAtSigned = sAvg;
+          }
+        }
+        if (bestEdgeAtSigned > 10) {
+          finePhi = ((finePhi + bestSignedDelta) % fineP + fineP) % fineP;
+        }
+
+        return { p: fineP, phi: finePhi, score: fineSc };
+      };
+
+      const fitX = fitSubPixelAxis(colE, colSigned, pw, rx0, rx1, pHint);
+      const fitY = fitSubPixelAxis(rowE, rowSigned, ph, ry0, ry1, pHint);
+      if (!fitX || !fitY) return null;
+
+      // 正方形格網一致性檢查：若兩軸格距差距 > 5%，以分數較強側為基準重校另一軸
+      let pitchX = fitX.p;
+      let phiX = fitX.phi;
+      let pitchY = fitY.p;
+      let phiY = fitY.phi;
+      if (Math.abs(pitchX - pitchY) / Math.max(pitchX, pitchY) > 0.05) {
+        if (fitX.score >= fitY.score) {
+          const refitY = fitSubPixelAxis(rowE, rowSigned, ph, ry0, ry1, pitchX);
+          if (refitY && Math.abs(refitY.p - pitchX) / pitchX <= 0.08) {
+            pitchY = refitY.p;
+            phiY = refitY.phi;
+          }
+        } else {
+          const refitX = fitSubPixelAxis(colE, colSigned, pw, rx0, rx1, pitchY);
+          if (refitX && Math.abs(refitX.p - pitchY) / pitchY <= 0.08) {
+            pitchX = refitX.p;
+            phiX = refitX.phi;
+          }
+        }
+      }
+
+      // 定位粗框對應的格網起訖索引
+      let c0 = Math.round((rx0 - phiX) / pitchX);
+      let c1 = Math.round((rx1 - phiX) / pitchX) - 1;
+      let r0 = Math.round((ry0 - phiY) / pitchY);
+      let r1 = Math.round((ry1 - phiY) / pitchY) - 1;
+
+      if (lockDims) {
+        // 鎖定欄列數模式：精準貼齊最接近當前粗框之 (cols, rows) 格線
+        c1 = c0 + this.cols - 1;
+        r1 = r0 + this.rows - 1;
+      } else {
+        // 學習核心區棋盤格特徵（包含未開凸起格 與 已開空白0格 兩類底色＋邊緣強度），供外擴還原開空邊緣並剔除外框！
+        const sampleCellStats = (r, c) => {
+          const x0 = phiX + c * pitchX;
+          const y0 = phiY + r * pitchY;
+          const x1 = x0 + pitchX;
+          const y1 = y0 + pitchY;
+          if (x0 < 2 || y0 < 2 || x1 >= pw - 2 || y1 >= ph - 2) return null;
+
+          // 四條格線邊緣強度
+          const sStep = Math.max(1, Math.floor(Math.min(pitchX, pitchY) / 4));
+          let eL = 0, eR = 0, eT = 0, eB = 0, vc = 0, hc = 0;
+          const ix0 = Math.round(x0), ix1 = Math.round(x1), iy0 = Math.round(y0), iy1 = Math.round(y1);
+          for (let dy = 2; dy < pitchY - 2; dy += sStep) {
+            const yy = Math.round(y0 + dy) * pw;
+            eL += Math.max(gx[yy + ix0 - 1], gx[yy + ix0], gx[yy + ix0 + 1]);
+            eR += Math.max(gx[yy + ix1 - 1], gx[yy + ix1], gx[yy + ix1 + 1]);
+            vc++;
+          }
+          for (let dx = 2; dx < pitchX - 2; dx += sStep) {
+            const xx = Math.round(x0 + dx);
+            eT += Math.max(gy[(iy0 - 1) * pw + xx], gy[iy0 * pw + xx], gy[(iy0 + 1) * pw + xx]);
+            eB += Math.max(gy[(iy1 - 1) * pw + xx], gy[iy1 * pw + xx], gy[(iy1 + 1) * pw + xx]);
+            hc++;
+          }
+          eL /= Math.max(1, vc); eR /= Math.max(1, vc);
+          eT /= Math.max(1, hc); eB /= Math.max(1, hc);
+          const edges = [eL, eR, eT, eB];
+          const strongEdges = edges.filter((v) => v >= 3.2).length;
+          const e4 = (eL + eR + eT + eB) * 0.25;
+
+          // 格內四角背景平均 RGB（避開中央數字）
+          let sr = 0, sg = 0, sb = 0;
+          const pts = [[0.24, 0.24], [0.76, 0.24], [0.24, 0.76], [0.76, 0.76]];
+          for (const [fx, fy] of pts) {
+            const idx = (Math.round(y0 + pitchY * fy) * pw + Math.round(x0 + pitchX * fx)) * 4;
+            sr += data[idx]; sg += data[idx + 1]; sb += data[idx + 2];
+          }
+          return { e4, strongEdges, r: sr * 0.25, g: sg * 0.25, b: sb * 0.25 };
+        };
+
+        const coreEdges = [];
+        const coreColors = [];
+        const rStride = Math.max(1, Math.floor((r1 - r0 + 1) / 10));
+        const cStride = Math.max(1, Math.floor((c1 - c0 + 1) / 10));
+        for (let r = r0; r <= r1; r += rStride) {
+          for (let c = c0; c <= c1; c += cStride) {
+            const st = sampleCellStats(r, c);
+            if (!st) continue;
+            coreEdges.push(st.e4);
+            coreColors.push([st.r, st.g, st.b]);
+          }
+        }
+        coreEdges.sort((a, b) => a - b);
+        const coreEdgeMed = coreEdges.length ? coreEdges[Math.floor(coreEdges.length * 0.5)] : 12;
+
+        // 取出核心區具代表性的背景色樣本（最多 18 個），容納淺色/深色與未開/已開底色
+        const palette = [];
+        for (const col of coreColors) {
+          if (palette.every((p) => Math.hypot(p[0] - col[0], p[1] - col[1], p[2] - col[2]) > 14)) {
+            palette.push(col);
+            if (palette.length >= 18) break;
+          }
+        }
+
+        const isBoardCell = (r, c) => {
+          const st = sampleCellStats(r, c);
+          if (!st) return false;
+          let minDist = 999;
+          for (const pc of palette) {
+            const d = Math.hypot(pc[0] - st.r, pc[1] - st.g, pc[2] - st.b);
+            if (d < minDist) minDist = d;
+          }
+          // 條件 1：具有明確 4 邊格線結構；條件 2：格內底色符合已知棋盤底色且至少 3 邊有真實格線（可完美救回開空 0 邊緣，同時拒絕無格線外框！）
+          if (st.e4 >= Math.max(5.5, coreEdgeMed * 0.30) && st.strongEdges >= 3 && minDist < 90) return true;
+          if (minDist < 28 && st.strongEdges >= 3 && st.e4 >= 3.2) return true;
+          return false;
+        };
+
+        const colPass = (c) => {
+          let pass = 0, tot = 0;
+          const stepR = Math.max(1, Math.floor((r1 - r0 + 1) / 24));
+          for (let r = r0; r <= r1; r += stepR) {
+            tot++;
+            if (isBoardCell(r, c)) pass++;
+          }
+          return pass / Math.max(1, tot);
+        };
+        const rowPass = (r) => {
+          let pass = 0, tot = 0;
+          const stepC = Math.max(1, Math.floor((c1 - c0 + 1) / 24));
+          for (let c = c0; c <= c1; c += stepC) {
+            tot++;
+            if (isBoardCell(r, c)) pass++;
+          }
+          return pass / Math.max(1, tot);
+        };
+
+        // 向外補齊被大片開空 0 吃掉的邊緣欄/列（最多各擴 16 格），並剔除誤包進來的無格線外框
+        for (let k = 0; k < 16; k++) {
+          if (colPass(c0 - 1) >= 0.52) c0--; else break;
+        }
+        for (let k = 0; k < 16; k++) {
+          if (colPass(c1 + 1) >= 0.52) c1++; else break;
+        }
+        for (let k = 0; k < 16; k++) {
+          if (rowPass(r0 - 1) >= 0.52) r0--; else break;
+        }
+        for (let k = 0; k < 16; k++) {
+          if (rowPass(r1 + 1) >= 0.52) r1++; else break;
+        }
+        while (c1 - c0 + 1 > 5 && colPass(c0) < 0.45) c0++;
+        while (c1 - c0 + 1 > 5 && colPass(c1) < 0.45) c1--;
+        while (r1 - r0 + 1 > 5 && rowPass(r0) < 0.45) r0++;
+        while (r1 - r0 + 1 > 5 && rowPass(r1) < 0.45) r1--;
+      }
+
+      const finalCols = Util.clamp(c1 - c0 + 1, 5, 120);
+      const finalRows = Util.clamp(r1 - r0 + 1, 5, 120);
+      const finalX = px0 + phiX + c0 * pitchX;
+      const finalY = py0 + phiY + r0 * pitchY;
+      const finalW = finalCols * pitchX;
+      const finalH = finalRows * pitchY;
+      if (finalX < 0 || finalY < 0 || finalX + finalW > vw + 1 || finalY + finalH > vh + 1) return null;
+
+      // 計算全盤真實貼合度 (0~100%)
+      let goodSeams = 0;
+      let totalSeams = 0;
+      for (let k = 0; k <= finalCols; k++) {
+        const x = phiX + (c0 + k) * pitchX;
+        const lv = sampleLin(colE, x, pw);
+        const mv = k < finalCols ? sampleLin(colE, x + pitchX * 0.5, pw) : 0;
+        totalSeams++;
+        if (lv > 2.5 && lv > mv * 1.12) goodSeams++;
+      }
+      for (let k = 0; k <= finalRows; k++) {
+        const y = phiY + (r0 + k) * pitchY;
+        const lv = sampleLin(rowE, y, ph);
+        const mv = k < finalRows ? sampleLin(rowE, y + pitchY * 0.5, ph) : 0;
+        totalSeams++;
+        if (lv > 2.5 && lv > mv * 1.12) goodSeams++;
+      }
+      const fitPct = Math.round((goodSeams / Math.max(1, totalSeams)) * 100);
+
+      return { x: finalX, y: finalY, w: finalW, h: finalH, cols: finalCols, rows: finalRows, pitchX, pitchY, fitPct };
     },
 
     // 週期性正方形網格全畫面自動偵測（依開關支援「自動辨識自訂格數」或「鎖定手動欄×列數」）
@@ -2085,16 +2490,27 @@
       );
     },
 
-    // 在目前紅框附近 ±12px 內精準吸附到真實像素格線
+    // 在目前紅框附近做 1:1 亞像素格線＋3D斜角有號鎖縫精準吸附
     snapRoiToGrid(silent = false) {
       const frame = this.grabFrame();
       if (!frame) {
         if (!silent) UI.setCapStatus("尚未取得視訊畫面，無法吸附對齊", "#fbbf24");
         return;
       }
-      const { vw, vh, ctx } = frame;
       const p = this.getRoiPixels();
-      const pad = 14;
+      const hint = Math.min(p.fw / Math.max(5, this.cols), p.fh / Math.max(5, this.rows));
+      const subRef = this.refineSubPixelBoard(frame, p.fx, p.fy, p.fw, p.fh, hint, true);
+      if (subRef) {
+        this.lastFitScore = subRef.fitPct;
+        this.setRoiPixels(subRef.x, subRef.y, subRef.w, subRef.h);
+        if (!silent) {
+          UI.setCapStatus(`✅ 已完成亞像素格線＋斜角鎖縫吸附（貼合度 ${subRef.fitPct}%）！`, subRef.fitPct >= 75 ? "#4ade80" : "#fbbf24");
+        }
+        return;
+      }
+
+      const { vw, vh, ctx } = frame;
+      const pad = 16;
       const px0 = Math.max(0, p.x - pad);
       const py0 = Math.max(0, p.y - pad);
       const px1 = Math.min(vw, p.x + p.w + pad);
@@ -2108,7 +2524,6 @@
       for (let i = 0, j = 0; i < gray.length; i++, j += 4) {
         gray[i] = (data[j] * 30 + data[j + 1] * 59 + data[j + 2] * 11) / 100;
       }
-
       const gx = new Uint8Array(pw * ph);
       const gy = new Uint8Array(pw * ph);
       for (let y = 1; y < ph - 1; y++) {
@@ -2119,114 +2534,58 @@
           gy[i] = Math.min(60, Math.abs(gray[i] - gray[i - pw]));
         }
       }
-
       let curX = p.x - px0;
       let curY = p.y - py0;
       let curW = p.w;
       let curH = p.h;
       const cols = this.cols;
       const rows = this.rows;
-
       const scoreX = (rx, rw) => {
         if (rx < 1 || rx + rw >= pw - 1 || rw < cols * 6) return -1e9;
         const cw = rw / cols;
         const yStep = Math.max(2, Math.floor(curH / 48));
-        let line = 0;
-        let mid = 0;
-        let lc = 0;
-        let mc = 0;
+        let line = 0, mid = 0, lc = 0, mc = 0;
         for (let k = 0; k <= cols; k++) {
           const lx = Math.round(rx + k * cw);
-          for (let y = Math.max(1, Math.round(curY)); y < Math.min(ph - 1, Math.round(curY + curH)); y += yStep) {
-            line += gx[y * pw + lx];
-            lc++;
-          }
+          for (let y = Math.max(1, Math.round(curY)); y < Math.min(ph - 1, Math.round(curY + curH)); y += yStep) { line += gx[y * pw + lx]; lc++; }
         }
         for (let k = 0; k < cols; k++) {
           const mx = Math.round(rx + (k + 0.5) * cw);
-          for (let y = Math.max(1, Math.round(curY)); y < Math.min(ph - 1, Math.round(curY + curH)); y += yStep) {
-            mid += gx[y * pw + mx];
-            mc++;
-          }
+          for (let y = Math.max(1, Math.round(curY)); y < Math.min(ph - 1, Math.round(curY + curH)); y += yStep) { mid += gx[y * pw + mx]; mc++; }
         }
         return line / Math.max(1, lc) - (mid / Math.max(1, mc)) * 0.7;
       };
-
       const scoreY = (ry, rh) => {
         if (ry < 1 || ry + rh >= ph - 1 || rh < rows * 6) return -1e9;
         const ch = rh / rows;
         const xStep = Math.max(2, Math.floor(curW / 48));
-        let line = 0;
-        let mid = 0;
-        let lc = 0;
-        let mc = 0;
+        let line = 0, mid = 0, lc = 0, mc = 0;
         for (let k = 0; k <= rows; k++) {
           const ly = Math.round(ry + k * ch);
-          for (let x = Math.max(1, Math.round(curX)); x < Math.min(pw - 1, Math.round(curX + curW)); x += xStep) {
-            line += gy[ly * pw + x];
-            lc++;
-          }
+          for (let x = Math.max(1, Math.round(curX)); x < Math.min(pw - 1, Math.round(curX + curW)); x += xStep) { line += gy[ly * pw + x]; lc++; }
         }
         for (let k = 0; k < rows; k++) {
           const my = Math.round(ry + (k + 0.5) * ch);
-          for (let x = Math.max(1, Math.round(curX)); x < Math.min(pw - 1, Math.round(curX + curW)); x += xStep) {
-            mid += gy[my * pw + x];
-            mc++;
-          }
+          for (let x = Math.max(1, Math.round(curX)); x < Math.min(pw - 1, Math.round(curX + curW)); x += xStep) { mid += gy[my * pw + x]; mc++; }
         }
         return line / Math.max(1, lc) - (mid / Math.max(1, mc)) * 0.7;
       };
-
       for (let round = 0; round < 2; round++) {
-        let bestX = curX;
-        let bestSX = scoreX(curX, curW);
-        for (let dx = -10; dx <= 10; dx++) {
-          const sc = scoreX(curX + dx, curW);
-          if (sc > bestSX) {
-            bestSX = sc;
-            bestX = curX + dx;
-          }
-        }
+        let bestX = curX, bestSX = scoreX(curX, curW);
+        for (let dx = -12; dx <= 12; dx++) { const sc = scoreX(curX + dx, curW); if (sc > bestSX) { bestSX = sc; bestX = curX + dx; } }
         curX = bestX;
-
-        let bestW = curW;
-        let bestSW = scoreX(curX, curW);
-        for (let dw = -10; dw <= 10; dw++) {
-          const sc = scoreX(curX, curW + dw);
-          if (sc > bestSW) {
-            bestSW = sc;
-            bestW = curW + dw;
-          }
-        }
+        let bestW = curW, bestSW = scoreX(curX, curW);
+        for (let dw = -12; dw <= 12; dw++) { const sc = scoreX(curX, curW + dw); if (sc > bestSW) { bestSW = sc; bestW = curW + dw; } }
         curW = bestW;
-
-        let bestY = curY;
-        let bestSY = scoreY(curY, curH);
-        for (let dy = -10; dy <= 10; dy++) {
-          const sc = scoreY(curY + dy, curH);
-          if (sc > bestSY) {
-            bestSY = sc;
-            bestY = curY + dy;
-          }
-        }
+        let bestY = curY, bestSY = scoreY(curY, curH);
+        for (let dy = -12; dy <= 12; dy++) { const sc = scoreY(curY + dy, curH); if (sc > bestSY) { bestSY = sc; bestY = curY + dy; } }
         curY = bestY;
-
-        let bestH = curH;
-        let bestSH = scoreY(curY, curH);
-        for (let dh = -10; dh <= 10; dh++) {
-          const sc = scoreY(curY, curH + dh);
-          if (sc > bestSH) {
-            bestSH = sc;
-            bestH = curH + dh;
-          }
-        }
+        let bestH = curH, bestSH = scoreY(curY, curH);
+        for (let dh = -12; dh <= 12; dh++) { const sc = scoreY(curY, curH + dh); if (sc > bestSH) { bestSH = sc; bestH = curH + dh; } }
         curH = bestH;
       }
-
       this.setRoiPixels(px0 + curX, py0 + curY, curW, curH);
-      if (!silent) {
-        UI.setCapStatus("已完成框內 1px 格線吸附對齊！", "#4ade80");
-      }
+      if (!silent) UI.setCapStatus("已完成框內 1px 格線吸附對齊！", "#4ade80");
     },
 
     rgbToHsv(r, g, b) {
@@ -2489,15 +2848,17 @@
       const frame = this.grabFrame();
       if (!frame) return null;
       const p = this.getRoiPixels();
-      const cw = p.w / this.cols;
-      const ch = p.h / this.rows;
+      const ox = p.fx - p.x;
+      const oy = p.fy - p.y;
+      const cw = p.fw / this.cols;
+      const ch = p.fh / this.rows;
       const img = frame.ctx.getImageData(p.x, p.y, p.w, p.h);
       const grid = [];
 
       for (let r = 0; r < this.rows; r++) {
         const row = [];
         for (let c = 0; c < this.cols; c++) {
-          row.push(this.classifyTile(img.data, p.w, c * cw, r * ch, cw, ch, p.h));
+          row.push(this.classifyTile(img.data, p.w, ox + c * cw, oy + r * ch, cw, ch, p.h));
         }
         grid.push(row);
       }
@@ -4020,6 +4381,20 @@
         };
         this.lastResult = res;
         UI.renderAdvisor(res);
+
+        // 殘局精確 BFDA 同步（與原版 solver_main.js PLAY_BFDA_THRESHOLD = 1000 完全一致！獨立盤面／pro.html 亦可算精確勝率）
+        if (
+          isGuessState &&
+          !winRateExact &&
+          totalSols > 0n &&
+          totalSols <= 1000n &&
+          coveredCount <= 28 &&
+          typeof WitnessWebIterator === "function" &&
+          typeof Cruncher === "function" &&
+          typeof BruteForceAnalysis === "function"
+        ) {
+          this.refineWithBFDA(clone, pe, sig);
+        }
         return res;
       } catch (err) {
         console.error("[JSM Pro Suite] LiveAdvisor 分析失敗:", err);
@@ -4027,6 +4402,76 @@
       } finally {
         console.log = origLog;
         this.busy = false;
+      }
+    },
+
+    async refineWithBFDA(clone, pe, expectedSig) {
+      const origLog = console.log;
+      try {
+        console.log = () => {};
+        const allCovered = clone.tiles.filter((t) => t.isCovered() && !t.isSolverFoundBomb());
+        if (allCovered.length === 0 || allCovered.length > 28) return;
+        pe.generateIndependentWitnesses();
+        const iterator = new WitnessWebIterator(pe, allCovered, -1);
+        if (iterator.cycles > BruteForceGlobal.BRUTE_FORCE_CYCLES_THRESHOLD) return;
+        const bruteForce = new Cruncher(clone, iterator);
+        bruteForce.crunch();
+        const bfda = new BruteForceAnalysis(bruteForce.allSolutions, iterator.tiles, 1000, false);
+        await bfda.process();
+        console.log = origLog;
+
+        if (!bfda.completed || !bfda.bestTile || this.lastSig !== expectedSig || !this.lastResult) return;
+        const res = this.lastResult;
+        const winMap = new Map();
+        for (const t of iterator.tiles) {
+          if (t.winRate && t.winRate > 0) winMap.set(t.index, t.winRate);
+        }
+        if (bfda.winChance > 0) winMap.set(bfda.bestTile.index, bfda.winChance);
+        for (const ot of bfda.allOtherBestTiles || []) {
+          if (bfda.winChance > 0) winMap.set(ot.index, bfda.winChance);
+        }
+
+        res.winRateText = `${(bfda.winChance * 100).toFixed(1)}%`;
+        res.winRateExact = true;
+
+        // 在最高勝率模式下將 BFDA 精確最優格置頂並顯示精確勝率（除非已開啟必然 50/50 省時置頂）
+        if (this.mode === "winrate" && Array.isArray(res.top10)) {
+          for (const it of res.top10) {
+            const w = winMap.get(it.tileIndex);
+            if (w > 0) {
+              it.bfdaWin = w;
+              it.step2Desc = `BFDA精確勝率 ${(w * 100).toFixed(2)}%${it.safety2 ? ` | 2步${(it.safety2 * 100).toFixed(1)}%` : ""}`;
+            }
+          }
+          const bestIdx = res.top10.findIndex((it) => it.x === bfda.bestTile.x && it.y === bfda.bestTile.y);
+          const hasPin50 = res.top10[0] && res.top10[0].isForced5050;
+          const insertPos = hasPin50 ? 1 : 0;
+          if (bestIdx > insertPos) {
+            const [item] = res.top10.splice(bestIdx, 1);
+            res.top10.splice(insertPos, 0, item);
+            res.top10.forEach((it, idx) => (it.rank = idx + 1));
+          } else if (bestIdx < 0) {
+            const p1 = pe.getProbability(bfda.bestTile);
+            res.top10.splice(insertPos, 0, {
+              rank: insertPos + 1,
+              action: "clear",
+              actionText: "BFDA精確",
+              x: bfda.bestTile.x,
+              y: bfda.bestTile.y,
+              tileIndex: bfda.bestTile.index,
+              tag: `${(p1 * 100).toFixed(1)}%`,
+              safety1: p1,
+              safety2: p1,
+              bfdaWin: bfda.winChance,
+              step2Desc: `BFDA精確勝率 ${(bfda.winChance * 100).toFixed(2)}%`,
+              dead: bfda.allDead
+            });
+            res.top10 = res.top10.slice(0, 10).map((it, idx) => ({ ...it, rank: idx + 1 }));
+          }
+        }
+        UI.renderAdvisor(res);
+      } catch (_) {
+        console.log = origLog;
       }
     },
 
@@ -5105,9 +5550,9 @@
                 </div>
               </div>
               <div class="jp-grid-3">
-                <button class="jp-adv-mode-btn jp-btn-blue" data-advmode="winrate" title="勝率優先：開局推薦(3,3)，中局以2步存活率最高為優先">🏆 最高勝率</button>
-                <button class="jp-adv-mode-btn" data-advmode="efficiency" title="效率優先：開局推薦(2,2)，中局優先高收益雙鍵與開0">⚡ 最高效率</button>
-                <button class="jp-adv-mode-btn" data-advmode="speed" title="最短用時：開局推薦正中央，中局追求最快展開">⏱ 最短用時</button>
+                <button class="jp-adv-mode-btn jp-btn-blue" data-advmode="winrate" title="穩贏優先（最高勝率）：開局推薦(3,3)，中局以2步存活與殘局BFDA最優為主">🏆 穩贏優先</button>
+                <button class="jp-adv-mode-btn" data-advmode="efficiency" title="省步高效（最高效率）：開局推薦(2,2)，中局優先高收益插旗雙鍵與開空白">⚡ 省步高效</button>
+                <button class="jp-adv-mode-btn" data-advmode="speed" title="極速推進（最短用時）：開局推薦正中央，中局追求最快大面積展開">⏱ 極速推進</button>
               </div>
               <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;background:#0b1120;border:1px solid #1e293b;border-radius:6px;padding:5px 8px;">
                 <label style="display:flex;align-items:center;gap:5px;cursor:pointer;font-size:11px;color:#e2e8f0;">
@@ -5150,7 +5595,11 @@
               <div id="jp-adv-board-stage" style="background:#020617;border:1px solid #1e293b;border-radius:7px;padding:6px;display:flex;justify-content:center;overflow:auto;">
                 <canvas id="jsm-mirror-canvas" width="360" height="192" style="display:block;cursor:pointer;"></canvas>
               </div>
-              <div id="jp-adv-cell-tip" style="font-size:11px;color:#94a3b8;">滑鼠移至排行可預覽位置；點「⛶ 全螢幕」或「🗗 浮動」可自由拖曳縮放至全螢幕高清檢視（附座標標尺）。</div>
+              <div id="jp-adv-cell-tip" style="font-size:11.5px;color:#cbd5e1;background:#091020;border:1px solid #1e293b;border-radius:7px;padding:6px 8px;">${
+                IS_STANDALONE
+                  ? "💡 提示：雙擊盤面格子可直接翻開／雙鍵、右鍵插旗；也可直接按 Ctrl+V 貼上外部遊戲截圖，或點右上角「🎯 AR投影頁」開啟實景置頂小窗！"
+                  : "滑鼠移至排行可預覽位置與插旗箭頭；點「⛶ 全螢幕」或「🗗 浮動」可自由放大檢視（附座標尺）。"
+              }</div>
             </div>
 
             <div id="jp-adv-top10-card" class="jp-card">
@@ -6468,6 +6917,7 @@
   };
   window.__JSM_PRO_CLEANUP__ = cleanupAll;
   window.__JSM_PRO_SUITE_CLEANUP__ = cleanupAll;
+  window.__JSM_PRO_API__ = { ScreenCapture, LiveAdvisor, JSMBridge, AutoRunner, UI, Util };
 
   // ==========================================================================
   // 7. 安全啟動入口

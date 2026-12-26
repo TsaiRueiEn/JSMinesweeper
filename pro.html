@@ -120,6 +120,7 @@
     let binomialCache = new BinomialCache(5000, BINOMIAL_MAX_K, new Binomial(BINOMIAL_MAX_N, BINOMIAL_MAX_K));
     let oldrng = false;
     const PLAY_CLIENT_SIDE = true;
+    const BOMB = 9, HIDDEN = 10, FLAGGED = 11, FLAGGED_WRONG = 12, EXPLODED = 13, SKULL = 14, START = 15;
     const docNgMode = { checked: false };
     const ngModal = { style: { display: "none" } };
     const ngText = { innerHTML: "" };

@@ -2,7 +2,7 @@
   "use strict";
 
   // JSMinesweeper Pro Suite (GitHub Pages) | Version: 2026.12.23-2338
-  const SUITE_VERSION = "2026.12.24-0945";
+  const SUITE_VERSION = "2026.12.26-0925";
 
   // 支援熱更新：若頁面已載入舊版面板，先清理舊 DOM、事件與計時器再掛載新版
   try {
@@ -1323,6 +1323,7 @@
     fps: 3,
     tolerant: true,
     mirrorOnly: false,
+    autoDetectDims: true,
     rows: 16,
     cols: 30,
     mines: 99,
@@ -1451,8 +1452,422 @@
       this.setRoiPixels(p.x + dx, p.y + dy, p.w + dw, p.h + dh);
     },
 
-    // 週期性正方形網格全畫面自動偵測（不受瀏覽器標題列與側邊欄干擾）
+    applyDetectedDims(cols, rows, pitchPx, sourceLabel = "自動偵測") {
+      const prevCols = this.cols;
+      const prevRows = this.rows;
+      const nc = Util.clamp(Math.round(cols), 5, 120);
+      const nr = Util.clamp(Math.round(rows), 5, 120);
+      this.cols = nc;
+      this.rows = nr;
+
+      // 依常見標準盤面自動帶入對應雷數；若是自訂尺寸且原雷數不合或剛從標準尺寸切換過來，則以專家密度(~20.6%)合理預估並提示核對
+      const presetKey = `${nc}x${nr}`;
+      const presetMines = { "9x9": 10, "16x16": 40, "30x16": 99, "16x30": 99 };
+      let minesNote = "";
+      if (presetMines[presetKey]) {
+        this.mines = presetMines[presetKey];
+        minesNote = `（標準雷數 ${this.mines}）`;
+      } else {
+        const wasPreset = Boolean(presetMines[`${prevCols}x${prevRows}`]) && (prevCols !== nc || prevRows !== nr);
+        const maxAllowedMines = Math.min(9999, Math.max(1, nc * nr - 9));
+        if (wasPreset || this.mines > maxAllowedMines || this.mines < 1) {
+          this.mines = Util.clamp(Math.round(nc * nr * 0.206), 1, maxAllowedMines);
+          minesNote = `（自訂盤面預估 ${this.mines} 雷，請確認雷數！）`;
+        } else {
+          minesNote = `（沿用自訂 ${this.mines} 雷）`;
+        }
+      }
+
+      const setInp = (id, v) => {
+        const el = document.getElementById(id);
+        if (el) el.value = String(v);
+      };
+      setInp("jp-cap-cols", this.cols);
+      setInp("jp-cap-rows", this.rows);
+      setInp("jp-cap-mines", this.mines);
+      return `${sourceLabel}：${nc}×${nr}${minesNote}，單格約 ${Math.round(pitchPx)}px`;
+    },
+
+    // 在目前紅框 ROI 內部自動量測週期格距並推算精確「自訂欄×列數」（5×5～60×45 皆支援）
+    detectDimsInRoi(silent = false) {
+      const frame = this.grabFrame();
+      if (!frame) {
+        if (!silent) UI.setCapStatus("尚未取得視訊畫面，請先分享外部視窗", "#fbbf24");
+        return null;
+      }
+      const p = this.getRoiPixels();
+      if (p.w < 40 || p.h < 40) {
+        if (!silent) UI.setCapStatus("目前紅框太小，請先框選完整盤面", "#fbbf24");
+        return null;
+      }
+      const data = frame.ctx.getImageData(p.x, p.y, p.w, p.h).data;
+      const rw = p.w;
+      const rh = p.h;
+      const gray = new Uint8Array(rw * rh);
+      for (let i = 0, j = 0; i < gray.length; i++, j += 4) {
+        gray[i] = (data[j] * 30 + data[j + 1] * 59 + data[j + 2] * 11) / 100;
+      }
+
+      const colE = new Float32Array(rw);
+      const rowE = new Float32Array(rh);
+      const yStep = Math.max(1, Math.floor(rh / 120));
+      const xStep = Math.max(1, Math.floor(rw / 120));
+      let ySamples = 0;
+      for (let y = 1; y < rh - 1; y += yStep) {
+        const off = y * rw;
+        ySamples++;
+        for (let x = 1; x < rw - 1; x++) {
+          const d = Math.min(60, Math.abs(gray[off + x] - gray[off + x - 1]));
+          if (d >= 7) colE[x] += d;
+        }
+      }
+      let xSamples = 0;
+      for (let x = 1; x < rw - 1; x += xStep) {
+        xSamples++;
+        for (let y = 1; y < rh - 1; y++) {
+          const d = Math.min(60, Math.abs(gray[y * rw + x] - gray[(y - 1) * rw + x]));
+          if (d >= 7) rowE[y] += d;
+        }
+      }
+      for (let x = 0; x < rw; x++) colE[x] /= Math.max(1, ySamples);
+      for (let y = 0; y < rh; y++) rowE[y] /= Math.max(1, xSamples);
+
+      const peakWin = (arr, pos, len, wide) => {
+        const idx = Util.clamp(Math.round(pos), 1, len - 2);
+        return wide ? Math.max(arr[idx], arr[idx - 1], arr[idx + 1]) : arr[idx];
+      };
+
+      const scoreAxis = (arr, len, count) => {
+        const step = len / count;
+        // 單格 < 14px（如 100×100 超大盤面）採 1px 精準點測，避免 3px 寬窗把 32px 大格的斜角內緣誤當成小格線！
+        const useWide = step >= 14;
+        const maxShift = Math.min(4, Math.floor(step * 0.25));
+        let bestRes = { lineAvg: 0, p25Line: 0, midAvg: 0, contrast: -1e9 };
+        for (let sh = -maxShift; sh <= maxShift; sh++) {
+          const lineVals = [];
+          let lineSum = 0;
+          let midSum = 0;
+          for (let k = 1; k < count; k++) {
+            const v = peakWin(arr, k * step + sh, len, useWide);
+            lineVals.push(v);
+            lineSum += v;
+          }
+          lineVals.sort((a, b) => a - b);
+          const p25Line = lineVals.length > 0 ? lineVals[Math.floor(lineVals.length * 0.25)] : 0;
+          for (let k = 0; k < count; k++) midSum += arr[Util.clamp(Math.round((k + 0.5) * step + sh), 1, len - 2)];
+          const lineAvg = lineSum / Math.max(1, count - 1);
+          const midAvg = midSum / Math.max(1, count);
+          const consistentLine = lineAvg * 0.45 + p25Line * 0.55;
+          const contrast = consistentLine - midAvg * 0.95;
+          if (contrast > bestRes.contrast) {
+            bestRes = { lineAvg, p25Line, midAvg, contrast };
+          }
+        }
+        return bestRes;
+      };
+
+      let best = { score: -1e9, cols: this.cols, rows: this.rows, pitch: rw / this.cols };
+      const minCols = Math.max(5, Math.ceil(rw / 96));
+      // 支援至 120×120（含 100×100 超大盤面，最低單格 8px；搭配 1px 精準點測與 p25 一致性保護不誤判 9×9）
+      const maxCols = Math.min(120, Math.floor(rw / 8));
+      const minRows = Math.max(5, Math.ceil(rh / 96));
+      const maxRows = Math.min(120, Math.floor(rh / 8));
+
+      const colCache = new Map();
+      const rowCache = new Map();
+      for (let c = minCols; c <= maxCols; c++) colCache.set(c, scoreAxis(colE, rw, c));
+      for (let r = minRows; r <= maxRows; r++) rowCache.set(r, scoreAxis(rowE, rh, r));
+
+      for (let c = minCols; c <= maxCols; c++) {
+        const cw = rw / c;
+        const sc = colCache.get(c);
+        if (sc.contrast <= 0.4) continue;
+        for (let r = minRows; r <= maxRows; r++) {
+          const ch = rh / r;
+          const aspectDiff = Math.abs(cw - ch) / Math.max(cw, ch);
+          if (aspectDiff > 0.16) continue;
+          const sr = rowCache.get(r);
+          if (sr.contrast <= 0.4) continue;
+
+          // 同時防範 2 倍、3 倍、4 倍偶/奇諧波（例如 24×18 的 3 倍諧波 8×6 也會在中心避開格線！）
+          let harmonicPenalty = 1.0;
+          for (const m of [2, 3, 4]) {
+            const cm = colCache.get(c * m);
+            const rm = rowCache.get(r * m);
+            if (cm && rm && cm.contrast > sc.contrast * 0.55 && rm.contrast > sr.contrast * 0.55) {
+              harmonicPenalty = 0.2;
+              break;
+            }
+          }
+          const squareBonus = 1 - aspectDiff * 0.9;
+          const totalScore = (sc.contrast + sr.contrast) * squareBonus * harmonicPenalty;
+          if (totalScore > best.score) {
+            best = { score: totalScore, cols: c, rows: r, pitch: (cw + ch) * 0.5 };
+          }
+        }
+      }
+
+      if (best.score <= -1e8) {
+        if (!silent) UI.setCapStatus("無法從目前紅框內辨識清楚格線，請確認紅框四邊已貼齊棋盤外緣", "#fbbf24");
+        return null;
+      }
+
+      const msg = this.applyDetectedDims(best.cols, best.rows, best.pitch, "紅框自動辨識自訂盤面");
+      this.snapRoiToGrid(true);
+      this.refreshPreviewOnly();
+      if (!silent) UI.setCapStatus(`✅ ${msg}`, "#4ade80");
+      return best;
+    },
+
+    // 全畫面「自訂盤面位置＋欄×列數」無先驗自動偵測（不需事先輸入欄列，自動找出 5×5～60×45 棋盤）
+    autoDetectCustomBoard() {
+      const frame = this.grabFrame();
+      if (!frame) {
+        UI.setCapStatus("尚未取得視訊畫面，請先分享外部視窗", "#fbbf24");
+        return;
+      }
+      const { vw, vh, ctx } = frame;
+      const fullData = ctx.getImageData(0, 0, vw, vh).data;
+      const step = vw > 1100 ? 2 : 1;
+      const sw = Math.floor(vw / step);
+      const sh = Math.floor(vh / step);
+
+      const gray = new Uint8Array(sw * sh);
+      for (let y = 0; y < sh; y++) {
+        const sy = y * step;
+        for (let x = 0; x < sw; x++) {
+          const idx = (sy * vw + x * step) * 4;
+          gray[y * sw + x] = (fullData[idx] * 30 + fullData[idx + 1] * 59 + fullData[idx + 2] * 11) / 100;
+        }
+      }
+
+      const gx = new Uint8Array(sw * sh);
+      const gy = new Uint8Array(sw * sh);
+      const colProf = new Float32Array(sw);
+      const rowProf = new Float32Array(sh);
+      for (let y = 1; y < sh - 1; y++) {
+        const rowOff = y * sw;
+        for (let x = 1; x < sw - 1; x++) {
+          const i = rowOff + x;
+          const dx = Math.min(60, Math.abs(gray[i] - gray[i - 1]));
+          const dy = Math.min(60, Math.abs(gray[i] - gray[i - sw]));
+          gx[i] = dx;
+          gy[i] = dy;
+          if (dx >= 8) colProf[x] += dx;
+          if (dy >= 8) rowProf[y] += dy;
+        }
+      }
+
+      const pMin = Math.max(4, Math.floor(Math.min(sw, sh) / 125));
+      const pMax = Math.min(64, Math.floor(Math.min(sw, sh) / 5));
+      if (pMax <= pMin) {
+        UI.setCapStatus("畫面解析度過小，請放大遊戲視窗後再試", "#fbbf24");
+        return;
+      }
+
+      // 1. 以 1D 邊緣自相關挑選候選格距，同時納入 d/2、d/3 防止 2 倍諧波
+      const pitchScores = [];
+      for (let d = pMin; d <= pMax; d++) {
+        let ax = 0;
+        let ay = 0;
+        for (let x = 2; x + d < sw - 2; x++) ax += colProf[x] * colProf[x + d];
+        for (let y = 2; y + d < sh - 2; y++) ay += rowProf[y] * rowProf[y + d];
+        pitchScores.push({ d, score: (ax / Math.max(1, sw - d)) * (ay / Math.max(1, sh - d)) });
+      }
+      pitchScores.sort((a, b) => b.score - a.score);
+
+      const candPitches = new Set();
+      // 常見單格像素（降採樣 6~36px，涵蓋原圖 12px~72px）逐格完整掃描，絕不錯過真實基頻格距
+      for (let d = pMin; d <= Math.min(36, pMax); d++) candPitches.add(d);
+      for (let i = 0; i < Math.min(8, pitchScores.length); i++) {
+        const d = pitchScores[i].d;
+        candPitches.add(d);
+        if (Math.round(d / 2) >= pMin) candPitches.add(Math.round(d / 2));
+        if (Math.round(d / 3) >= pMin) candPitches.add(Math.round(d / 3));
+      }
+
+      let best = { score: -1e9, x0: 0, y0: 0, cols: this.cols, rows: this.rows, pitch: 24 / step };
+
+      for (const pitch of candPitches) {
+        // 找此格距下的最佳水平/垂直格線相位 (ox, oy)
+        let bestOx = 0;
+        let bestOxS = -1e9;
+        for (let ox = 1; ox < pitch + 1 && ox < sw - 2; ox++) {
+          let s = 0;
+          let cnt = 0;
+          for (let x = ox; x < sw - 2; x += pitch) {
+            s += Math.max(colProf[x], colProf[x - 1], colProf[x + 1]);
+            const mx = x + Math.round(pitch * 0.5);
+            if (mx < sw - 1) s -= colProf[mx] * 0.85;
+            cnt++;
+          }
+          if (cnt > 0 && s / cnt > bestOxS) {
+            bestOxS = s / cnt;
+            bestOx = ox;
+          }
+        }
+        let bestOy = 0;
+        let bestOyS = -1e9;
+        for (let oy = 1; oy < pitch + 1 && oy < sh - 2; oy++) {
+          let s = 0;
+          let cnt = 0;
+          for (let y = oy; y < sh - 2; y += pitch) {
+            s += Math.max(rowProf[y], rowProf[y - 1], rowProf[y + 1]);
+            const my = y + Math.round(pitch * 0.5);
+            if (my < sh - 1) s -= rowProf[my] * 0.85;
+            cnt++;
+          }
+          if (cnt > 0 && s / cnt > bestOyS) {
+            bestOyS = s / cnt;
+            bestOy = oy;
+          }
+        }
+
+        const maxC = Math.floor((sw - 2 - bestOx) / pitch);
+        const maxR = Math.floor((sh - 2 - bestOy) / pitch);
+        if (maxC < 5 || maxR < 5) continue;
+
+        // 2. 計算格網中每個候選單格 (r,c) 的「四邊框線 vs 格內中心」對比值
+        const cellScores = new Float32Array(maxR * maxC);
+        const posVals = [];
+        const sStep = Math.max(1, Math.floor(pitch / 4));
+        const tightBorder = pitch <= 6;
+        for (let r = 0; r < maxR; r++) {
+          const y0 = bestOy + r * pitch;
+          const y1 = y0 + pitch;
+          const ym = y0 + (pitch >> 1);
+          for (let c = 0; c < maxC; c++) {
+            const x0 = bestOx + c * pitch;
+            const x1 = x0 + pitch;
+            const xm = x0 + (pitch >> 1);
+            let vB = 0;
+            let vM = 0;
+            let hB = 0;
+            let hM = 0;
+            let vc = 0;
+            let hc = 0;
+            for (let dy = 1; dy < pitch; dy += sStep) {
+              const yy = (y0 + dy) * sw;
+              vB += tightBorder
+                ? gx[yy + x0] + gx[yy + x1]
+                : Math.max(gx[yy + x0], gx[yy + x0 + 1]) + Math.max(gx[yy + x1], gx[yy + x1 - 1]);
+              vM += gx[yy + xm] * 2;
+              vc++;
+            }
+            for (let dx = 1; dx < pitch; dx += sStep) {
+              const xx = x0 + dx;
+              hB += tightBorder
+                ? gy[y0 * sw + xx] + gy[y1 * sw + xx]
+                : Math.max(gy[y0 * sw + xx], gy[(y0 + 1) * sw + xx]) + Math.max(gy[y1 * sw + xx], gy[(y1 - 1) * sw + xx]);
+              hM += gy[ym * sw + xx] * 2;
+              hc++;
+            }
+            const vSc = (vB - vM * 0.9) / Math.max(1, vc * 2);
+            const hSc = (hB - hM * 0.9) / Math.max(1, hc * 2);
+            // 取水平與垂直邊框之較弱側加權：確保四條邊都真的是棋盤格線（杜絕半頻過切）
+            const sc = Math.min(vSc, hSc) * 0.65 + (vSc + hSc) * 0.175;
+            cellScores[r * maxC + c] = sc;
+            if (sc > 1.5) posVals.push(sc);
+          }
+        }
+        if (posVals.length < 25) continue;
+        posVals.sort((a, b) => a - b);
+        const p75 = posVals[Math.floor(posVals.length * 0.75)];
+        const tau = Math.max(2.2, p75 * 0.42);
+
+        // 3. 2D Kadane 最大子矩形：自動框出任意尺寸 (5×5～120×120) 的連續棋盤矩形！
+        let rectBest = { sum: 0, c0: 0, c1: 0, r0: 0, r1: 0 };
+        const colSum = new Float32Array(maxC);
+        for (let r0 = 0; r0 < maxR; r0++) {
+          colSum.fill(0);
+          for (let r1 = r0; r1 < Math.min(maxR, r0 + 120); r1++) {
+            const rowBase = r1 * maxC;
+            for (let c = 0; c < maxC; c++) colSum[c] += cellScores[rowBase + c] - tau;
+            if (r1 - r0 + 1 < 5) continue;
+            // 1D Kadane along columns with width <= 120
+            let cur = 0;
+            let startC = 0;
+            for (let c = 0; c < maxC; c++) {
+              if (cur <= 0) {
+                cur = colSum[c];
+                startC = c;
+              } else {
+                cur += colSum[c];
+              }
+              const wCols = c - startC + 1;
+              if (wCols >= 5 && wCols <= 120 && cur > rectBest.sum) {
+                rectBest = { sum: cur, c0: startC, c1: c, r0, r1 };
+              }
+            }
+          }
+        }
+
+        if (rectBest.sum <= 0) continue;
+        const cols = rectBest.c1 - rectBest.c0 + 1;
+        const rows = rectBest.r1 - rectBest.r0 + 1;
+        // 計算該矩形內平均單格對比與格數規模，並防 2 倍諧波
+        let avgCell = 0;
+        let goodCells = 0;
+        for (let r = rectBest.r0; r <= rectBest.r1; r++) {
+          for (let c = rectBest.c0; c <= rectBest.c1; c++) {
+            const v = cellScores[r * maxC + c];
+            avgCell += v;
+            if (v > tau * 0.7) goodCells++;
+          }
+        }
+        const totalCells = cols * rows;
+        avgCell /= totalCells;
+        const fillRatio = goodCells / totalCells;
+        if (fillRatio < 0.65) continue;
+
+        // 以實際棋盤像素面積（而非格數）作為規模權重，避免 0.5× 過切假格因格數較多而勝出！
+        const pixelArea = cols * pitch * (rows * pitch);
+        const totalScore = avgCell * fillRatio * Math.pow(pixelArea, 0.22);
+        if (totalScore > best.score) {
+          best = {
+            score: totalScore,
+            x0: bestOx + rectBest.c0 * pitch,
+            y0: bestOy + rectBest.r0 * pitch,
+            cols,
+            rows,
+            pitch
+          };
+        }
+      }
+
+      if (best.score <= -1e8) {
+        UI.setCapStatus("全畫面未偵測到明顯方格棋盤，請開啟大視窗手動拉紅框後按「📐 依紅框算格數」", "#fbbf24");
+        return;
+      }
+
+      // 先設 ROI，再以 1:1 原始解析度做紅框內精確格數核對（僅於最後統一更新一次雷數，避免中途覆蓋原始 preset 狀態）
+      const prevColsSaved = this.cols;
+      const prevRowsSaved = this.rows;
+      const prevMinesSaved = this.mines;
+      this.setRoiPixels(
+        best.x0 * step,
+        best.y0 * step,
+        Math.round(best.pitch * best.cols * step),
+        Math.round(best.pitch * best.rows * step)
+      );
+      const refined = this.detectDimsInRoi(true);
+      const finalCols = refined ? refined.cols : best.cols;
+      const finalRows = refined ? refined.rows : best.rows;
+      const finalPitch = refined ? refined.pitch : best.pitch * step;
+      this.cols = prevColsSaved;
+      this.rows = prevRowsSaved;
+      this.mines = prevMinesSaved;
+      const statusMsg = this.applyDetectedDims(finalCols, finalRows, finalPitch, "全畫面自動辨識盤面");
+      this.snapRoiToGrid(true);
+      this.refreshPreviewOnly();
+      UI.setCapStatus(`✅ ${statusMsg}！若微差 1~2px 可按「🔍 放大對齊視窗」微調`, "#4ade80");
+    },
+
+    // 週期性正方形網格全畫面自動偵測（依開關支援「自動辨識自訂格數」或「鎖定手動欄×列數」）
     autoDetectGrid() {
+      if (this.autoDetectDims) {
+        return this.autoDetectCustomBoard();
+      }
       const frame = this.grabFrame();
       if (!frame) {
         UI.setCapStatus("尚未取得視訊畫面，請先分享外部視窗", "#fbbf24");
@@ -2414,6 +2829,8 @@
     lastResult: null,
     hoverRank: -1,
     selectedCell: null,
+    mirrorZoom: 0, // 0 = 自動適應分析視窗大小；>0 = 手動單格像素 (14~56px)
+    mirrorGeom: null,
     pollTimer: null,
     busy: false,
     step0PaintSeq: 0,
@@ -3567,18 +3984,48 @@
       const W = b.width;
       const H = b.height;
       const isLarge = canvasId === "jsm-mirror-modal-canvas";
-      const parentW = canvas.parentElement ? Math.max(300, canvas.parentElement.clientWidth - 14) : 360;
-      const maxW = isLarge ? 960 : Math.min(820, parentW);
-      const maxH = isLarge ? 620 : Math.max(220, Math.round(maxW * 0.62));
-      const ts = Math.max(10, Math.min(isLarge ? 32 : 28, Math.floor(Math.min(maxW / W, maxH / H))));
-      const cw = W * ts;
-      const ch = H * ts;
-      if (canvas.width !== cw || canvas.height !== ch) {
-        canvas.width = cw;
-        canvas.height = ch;
+      const rootEl = document.getElementById("jsm-pro-root");
+      const isWide = Boolean(rootEl && (rootEl.classList.contains("jp-wide-mode") || rootEl.classList.contains("jp-fullscreen")));
+      const wrap = canvas.parentElement;
+      const availW = wrap ? Math.max(280, wrap.clientWidth - 16) : 360;
+      const availH = wrap && isWide ? Math.max(320, wrap.clientHeight - 16) : Math.max(240, Math.round(availW * 0.65));
+
+      const showRuler = isWide || this.mirrorZoom >= 18 || availW >= 540;
+      const padLeft = showRuler ? (H >= 100 ? 26 : 22) : 0;
+      const padTop = showRuler ? 18 : 0;
+
+      let ts;
+      if (this.mirrorZoom > 0 && !isLarge) {
+        ts = Util.clamp(Math.round(this.mirrorZoom), 6, 56);
+      } else {
+        const minTile = W > 50 || H > 50 ? 7 : 11;
+        const maxTile = isLarge ? 40 : isWide ? 52 : 34;
+        const fitW = Math.floor((availW - padLeft) / W);
+        const fitH = Math.floor((availH - padTop) / H);
+        ts = Util.clamp(Math.min(fitW, fitH), minTile, maxTile);
       }
+
+      const cssW = padLeft + W * ts;
+      const cssH = padTop + H * ts;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const bufW = Math.round(cssW * dpr);
+      const bufH = Math.round(cssH * dpr);
+      if (canvas.width !== bufW || canvas.height !== bufH) {
+        canvas.width = bufW;
+        canvas.height = bufH;
+      }
+      canvas.style.width = `${cssW}px`;
+      canvas.style.height = `${cssH}px`;
+      this.mirrorGeom = { padLeft, padTop, ts, W, H, cssW, cssH };
+
+      const zoomLbl = document.getElementById("jp-adv-zoom-lbl");
+      if (zoomLbl && !isLarge) {
+        zoomLbl.textContent = this.mirrorZoom > 0 ? `${ts}px` : `自動(${ts}px)`;
+      }
+
       const ctx = canvas.getContext("2d");
-      ctx.clearRect(0, 0, cw, ch);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, cssW, cssH);
 
       const numColors = {
         1: "#2563eb",
@@ -3602,6 +4049,32 @@
         (this.selectedCell ? (res.top10 || []).find((it) => it.x === this.selectedCell.x && it.y === this.selectedCell.y) : null) ||
         (res.top10 && res.top10.length > 0 ? res.top10[0] : null);
 
+      // 在寬螢幕／放大模式下繪製清晰 X / Y 座標標尺，對照座標一目了然
+      if (showRuler) {
+        ctx.save();
+        ctx.fillStyle = "#0f172a";
+        ctx.fillRect(0, 0, cssW, padTop);
+        ctx.fillRect(0, 0, padLeft, cssH);
+        const focusX = this.selectedCell ? this.selectedCell.x : activeItem ? activeItem.x : -1;
+        const focusY = this.selectedCell ? this.selectedCell.y : activeItem ? activeItem.y : -1;
+        ctx.font = `700 ${Math.min(11, Math.max(8, Math.floor(ts * 0.42)))}px ui-monospace, sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const xStep = ts < 10 ? 5 : ts < 16 ? 2 : 1;
+        const yStep = ts < 10 ? 5 : ts < 16 ? 2 : 1;
+        for (let x = 0; x < W; x++) {
+          if (x !== focusX && x % xStep !== 0) continue;
+          ctx.fillStyle = x === focusX ? "#facc15" : "#94a3b8";
+          ctx.fillText(String(x), padLeft + (x + 0.5) * ts, padTop * 0.52);
+        }
+        for (let y = 0; y < H; y++) {
+          if (y !== focusY && y % yStep !== 0) continue;
+          ctx.fillStyle = y === focusY ? "#facc15" : "#94a3b8";
+          ctx.fillText(String(y), padLeft * 0.5, padTop + (y + 0.5) * ts);
+        }
+        ctx.restore();
+      }
+
       const flagTargetSet = new Set();
       const openTargetSet = new Set();
       const forced5050Set = new Set();
@@ -3616,8 +4089,8 @@
       for (let y = 0; y < H; y++) {
         for (let x = 0; x < W; x++) {
           const tile = b.getTileXY(x, y);
-          const px = x * ts;
-          const py = y * ts;
+          const px = padLeft + x * ts;
+          const py = padTop + y * ts;
           const prob = res.tileProbs ? res.tileProbs[tile.index] : -1;
 
           if (tile.isCovered()) {
@@ -3657,9 +4130,9 @@
             ctx.strokeRect(px + 0.4, py + 0.4, ts - 0.8, ts - 0.8);
 
             const v = tile.getValue();
-            if (v > 0) {
+            if (v > 0 && ts >= 9) {
               ctx.fillStyle = numColors[v] || "#0f172a";
-              ctx.font = `800 ${Math.max(8, Math.floor(ts * 0.68))}px ui-monospace, sans-serif`;
+              ctx.font = `800 ${Math.max(7, Math.floor(ts * 0.68))}px ui-monospace, sans-serif`;
               ctx.textAlign = "center";
               ctx.textBaseline = "middle";
               ctx.fillText(String(v), px + ts / 2, py + ts / 2 + 0.5);
@@ -3761,14 +4234,14 @@
       if (activeItem && activeItem.action === "chord" && (activeItem.flagTargets || []).length > 0) {
         ctx.save();
         ctx.strokeStyle = "rgba(250, 204, 21, 0.92)";
-        ctx.lineWidth = 1.6;
-        ctx.setLineDash([3, 2]);
-        const cx0 = (activeItem.x + 0.5) * ts;
-        const cy0 = (activeItem.y + 0.5) * ts;
+        ctx.lineWidth = Math.max(1.6, ts * 0.08);
+        ctx.setLineDash([4, 3]);
+        const cx0 = padLeft + (activeItem.x + 0.5) * ts;
+        const cy0 = padTop + (activeItem.y + 0.5) * ts;
         for (const ft of activeItem.flagTargets) {
           ctx.beginPath();
           ctx.moveTo(cx0, cy0);
-          ctx.lineTo((ft.x + 0.5) * ts, (ft.y + 0.5) * ts);
+          ctx.lineTo(padLeft + (ft.x + 0.5) * ts, padTop + (ft.y + 0.5) * ts);
           ctx.stroke();
         }
         ctx.restore();
@@ -4090,7 +4563,7 @@
   const UI = {
     activeTab: "adv",
     collapsed: false,
-    layout: Util.loadJson(STORAGE_LAYOUT, { floating: false, width: 420, height: 760, left: null, top: 24 }),
+    layout: Util.loadJson(STORAGE_LAYOUT, { floating: false, fullscreen: false, width: 420, height: 760, left: null, top: 24 }),
 
     injectStyles() {
       if (document.getElementById("jsm-pro-styles")) return;
@@ -4120,7 +4593,7 @@
           top: 0 !important;
           right: 0 !important;
           width: 420px;
-          max-width: 96vw !important;
+          max-width: 100vw !important;
           height: 100vh;
           z-index: 999998 !important;
           background: #0b1120 !important;
@@ -4140,6 +4613,17 @@
           box-shadow: 0 18px 48px rgba(0, 0, 0, 0.72) !important;
           overflow: hidden !important;
         }
+        #jsm-pro-root.jp-fullscreen {
+          top: 0 !important;
+          left: 0 !important;
+          right: 0 !important;
+          bottom: 0 !important;
+          width: 100vw !important;
+          height: 100vh !important;
+          border: none !important;
+          border-radius: 0 !important;
+          box-shadow: none !important;
+        }
         #jsm-pro-resize-left {
           position: absolute !important;
           left: -4px !important;
@@ -4149,19 +4633,74 @@
           cursor: ew-resize !important;
           z-index: 10 !important;
         }
+        #jsm-pro-resize-right {
+          position: absolute !important;
+          right: -4px !important;
+          top: 0 !important;
+          bottom: 16px !important;
+          width: 8px !important;
+          cursor: ew-resize !important;
+          z-index: 10 !important;
+          display: none;
+        }
+        #jsm-pro-resize-bottom {
+          position: absolute !important;
+          left: 0 !important;
+          right: 16px !important;
+          bottom: -4px !important;
+          height: 8px !important;
+          cursor: ns-resize !important;
+          z-index: 10 !important;
+          display: none;
+        }
         #jsm-pro-resize-br {
           position: absolute !important;
           right: 0 !important;
           bottom: 0 !important;
-          width: 16px !important;
-          height: 16px !important;
+          width: 18px !important;
+          height: 18px !important;
           cursor: nwse-resize !important;
           z-index: 12 !important;
           background: linear-gradient(135deg, transparent 50%, #38bdf8 50%) !important;
-          opacity: 0.85 !important;
+          opacity: 0.9 !important;
           display: none;
         }
-        #jsm-pro-root.jp-floating #jsm-pro-resize-br { display: block !important; }
+        #jsm-pro-root.jp-floating:not(.jp-fullscreen) #jsm-pro-resize-right,
+        #jsm-pro-root.jp-floating:not(.jp-fullscreen) #jsm-pro-resize-bottom,
+        #jsm-pro-root.jp-floating:not(.jp-fullscreen) #jsm-pro-resize-br { display: block !important; }
+        #jsm-pro-root.jp-fullscreen #jsm-pro-resize-left { display: none !important; }
+        /* 寬視窗／全螢幕雙欄分析工作區：左側大盤面高清顯示，右側儀表板＋完整 Top-10 */
+        #jsm-pro-root.jp-wide-mode #jp-pane-adv:not(.jp-hidden) {
+          display: grid !important;
+          grid-template-columns: minmax(0, 1fr) minmax(335px, 410px) !important;
+          grid-template-rows: auto minmax(0, 1fr) !important;
+          grid-template-areas:
+            "board dash"
+            "board top10" !important;
+          gap: 10px !important;
+          min-height: 100% !important;
+          height: 100% !important;
+        }
+        #jsm-pro-root.jp-wide-mode #jp-adv-dash-card { grid-area: dash !important; }
+        #jsm-pro-root.jp-wide-mode #jp-adv-board-card {
+          grid-area: board !important;
+          height: 100% !important;
+          min-height: 0 !important;
+        }
+        #jsm-pro-root.jp-wide-mode #jp-adv-board-stage {
+          flex: 1 !important;
+          min-height: 0 !important;
+          overflow: auto !important;
+          align-items: center !important;
+        }
+        #jsm-pro-root.jp-wide-mode #jp-adv-top10-card {
+          grid-area: top10 !important;
+          min-height: 0 !important;
+        }
+        #jsm-pro-root.jp-wide-mode #jp-adv-table-wrap {
+          max-height: none !important;
+          flex: 1 !important;
+        }
         #jsm-pro-root *, #jsm-pro-root *::before, #jsm-pro-root *::after,
         #jsm-cap-modal *, #jsm-cap-modal *::before, #jsm-cap-modal *::after {
           box-sizing: border-box !important;
@@ -4445,8 +4984,10 @@
       const root = document.createElement("div");
       root.id = "jsm-pro-root";
       root.innerHTML = `
-        <div id="jsm-pro-resize-left" title="左右拖曳調整面板寬度"></div>
-        <div id="jsm-pro-resize-br" title="拖曳縮放視窗大小"></div>
+        <div id="jsm-pro-resize-left" title="拖曳左緣調整寬度"></div>
+        <div id="jsm-pro-resize-right" title="拖曳右緣調整寬度"></div>
+        <div id="jsm-pro-resize-bottom" title="拖曳底緣調整高度"></div>
+        <div id="jsm-pro-resize-br" title="拖曳右下角自由放大縮小"></div>
         <div id="jp-drag-header" class="jp-header">
           <div>
             <div class="jp-title">⚡ JSM Pro Suite</div>
@@ -4454,7 +4995,8 @@
           </div>
           <div style="display:flex;align-items:center;gap:4px;">
             <span id="jp-conn-badge" class="jp-pill" style="background:#451a03;color:#fbbf24;">偵測中...</span>
-            <button id="jp-float-btn" title="切換浮動可移動視窗 / 右側停靠" style="padding:4px 7px !important;font-size:11px !important;">🗗 浮動</button>
+            <button id="jp-float-btn" title="切換浮動可移動／自由縮放視窗" style="padding:4px 7px !important;font-size:11px !important;">🗗 浮動</button>
+            <button id="jp-full-btn" title="一鍵放大至全螢幕雙欄高清分析（按 ESC 還原）" style="padding:4px 7px !important;font-size:11px !important;">⛶ 全螢幕</button>
             <button id="jp-close-btn" title="收合面板" style="padding:4px 8px !important;">✕</button>
           </div>
         </div>
@@ -4467,7 +5009,7 @@
         </div>
         <div class="jp-body">
           <div id="jp-pane-adv" class="jp-pane" style="display:flex;flex-direction:column;gap:8px;">
-            <div class="jp-card">
+            <div id="jp-adv-dash-card" class="jp-card">
               <div class="jp-card-title">
                 <span>📊 即時局勢儀表板（含第 1 步開局）</span>
                 <span id="jp-adv-status" class="jp-pill" style="background:#0f172a;color:#38bdf8;">分析中...</span>
@@ -4521,21 +5063,25 @@
               </div>
             </div>
 
-            <div class="jp-card">
-              <div class="jp-card-title">
+            <div id="jp-adv-board-card" class="jp-card">
+              <div class="jp-card-title" style="flex-wrap:wrap;gap:4px;">
                 <span>🪞 獨立顯示盤面（①推薦 / 🚩紅框待插旗）</span>
-                <div style="display:flex;gap:4px;">
+                <div style="display:flex;align-items:center;gap:3px;flex-wrap:wrap;">
+                  <button id="jp-adv-zout" title="縮小盤面格子" style="padding:2px 6px !important;font-size:10px !important;">－</button>
+                  <button id="jp-adv-zfit" title="重置為自動適應視窗大小" style="padding:2px 6px !important;font-size:10px !important;"><span id="jp-adv-zoom-lbl">自動</span></button>
+                  <button id="jp-adv-zin" title="放大盤面格子（最高 56px/格）" style="padding:2px 6px !important;font-size:10px !important;">＋</button>
+                  <button id="jp-adv-full-btn" class="jp-btn-purple" title="切換全螢幕高清雙欄分析" style="padding:2px 7px !important;font-size:10px !important;">⛶ 全螢幕</button>
                   <button id="jp-adv-refresh" style="padding:2px 7px !important;font-size:10px !important;">🔄 重算</button>
                   <button id="jp-adv-source" style="padding:2px 7px !important;font-size:10px !important;">原版盤面</button>
                 </div>
               </div>
-              <div style="background:#020617;border:1px solid #1e293b;border-radius:7px;padding:6px;display:flex;justify-content:center;overflow:hidden;">
-                <canvas id="jsm-mirror-canvas" width="360" height="192" style="max-width:100%;height:auto;display:block;cursor:pointer;"></canvas>
+              <div id="jp-adv-board-stage" style="background:#020617;border:1px solid #1e293b;border-radius:7px;padding:6px;display:flex;justify-content:center;overflow:auto;">
+                <canvas id="jsm-mirror-canvas" width="360" height="192" style="display:block;cursor:pointer;"></canvas>
               </div>
-              <div id="jp-adv-cell-tip" style="font-size:11px;color:#94a3b8;">滑鼠移至排行可預覽位置；若為「插旗+雙鍵」，獨立盤面會用紅框黃旗標出待插旗格、綠框標出開出格。</div>
+              <div id="jp-adv-cell-tip" style="font-size:11px;color:#94a3b8;">滑鼠移至排行可預覽位置；點「⛶ 全螢幕」或「🗗 浮動」可自由拖曳縮放至全螢幕高清檢視（附座標標尺）。</div>
             </div>
 
-            <div class="jp-card">
+            <div id="jp-adv-top10-card" class="jp-card">
               <div class="jp-card-title">
                 <span>🏅 2步前瞻推薦點擊 Top 10</span>
                 <div style="display:flex;gap:4px;">
@@ -4543,7 +5089,7 @@
                   <button id="jp-adv-play1" class="jp-btn-green" style="padding:2px 8px !important;font-size:10px !important;">▶ 在本機點 #1</button>
                 </div>
               </div>
-              <div style="max-height:245px;overflow-y:auto;border:1px solid #1e293b;border-radius:7px;">
+              <div id="jp-adv-table-wrap" style="max-height:245px;overflow-y:auto;border:1px solid #1e293b;border-radius:7px;">
                 <table class="jp-adv-table">
                   <thead>
                     <tr>
@@ -4670,19 +5216,23 @@
                 <button id="jp-cap-stop" class="jp-btn-red">⏹ 停止分享</button>
               </div>
               <button id="jp-cap-open-modal" class="jp-btn-purple" style="width:100% !important;">🔍 開啟放大對齊與盤面編輯視窗（拖框 / 1px微調 / 學習色樣）</button>
-              <div class="jp-grid-2">
-                <button id="jp-cap-auto">🤖 自動偵測格線</button>
-                <button id="jp-cap-snap">🧲 框內吸附對齊</button>
+              <div class="jp-grid-3">
+                <button id="jp-cap-auto" title="自動掃描全畫面找出棋盤位置與自訂欄×列數">🤖 自動辨識盤面</button>
+                <button id="jp-cap-autodim-roi" title="根據目前已框好的紅框自動計算自訂欄×列數">📐 紅框算格數</button>
+                <button id="jp-cap-snap" title="在紅框附近 1px 精準吸附格線">🧲 框內吸附</button>
               </div>
               <div class="jp-grid-2">
                 <button id="jp-cap-once" class="jp-btn-green">📸 單次送入 JSM</button>
                 <button id="jp-cap-loop">🔄 即時同步（關）</button>
               </div>
               <div class="jp-grid-3">
-                <div><div class="jp-stat-lbl">欄(寬)</div><input id="jp-cap-cols" type="number" value="30" min="5" max="50" style="width:100%;"></div>
-                <div><div class="jp-stat-lbl">列(高)</div><input id="jp-cap-rows" type="number" value="16" min="5" max="40" style="width:100%;"></div>
-                <div><div class="jp-stat-lbl">雷數</div><input id="jp-cap-mines" type="number" value="99" min="1" max="500" style="width:100%;"></div>
+                <div><div class="jp-stat-lbl">欄(寬 5~120)</div><input id="jp-cap-cols" type="number" value="30" min="5" max="120" style="width:100%;"></div>
+                <div><div class="jp-stat-lbl">列(高 5~120)</div><input id="jp-cap-rows" type="number" value="16" min="5" max="120" style="width:100%;"></div>
+                <div><div class="jp-stat-lbl">雷數(1~9999)</div><input id="jp-cap-mines" type="number" value="99" min="1" max="9999" style="width:100%;"></div>
               </div>
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+                <input id="jp-cap-autodim" type="checkbox" checked> 🤖 自動偵測自訂盤面格數（支援 5×5～120×120、最高 9999 雷）
+              </label>
               <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
                 <input id="jp-cap-tol" type="checkbox" checked> 啟用局部矛盾容錯（自動忽略游標誤判格）
               </label>
@@ -4778,7 +5328,8 @@
           <div class="jp-modal-bar">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <strong style="color:#38bdf8;font-size:14px;">🔍 高清盤面框線對齊與色樣編輯器</strong>
-              <button id="jp-m-auto">🤖 自動偵測格線</button>
+              <button id="jp-m-auto">🤖 自動辨識盤面</button>
+              <button id="jp-m-autodim-roi">📐 依紅框算格數</button>
               <button id="jp-m-snap">🧲 框內吸附對齊</button>
               <button id="jp-m-zoom">🔎 放大紅框內部（關）</button>
               <button id="jp-m-labels" class="jp-btn-blue">🏷 辨識標籤（開）</button>
@@ -5041,36 +5592,64 @@
     applyPanelLayout() {
       const root = document.getElementById("jsm-pro-root");
       const floatBtn = document.getElementById("jp-float-btn");
+      const fullBtn = document.getElementById("jp-full-btn");
+      const advFullBtn = document.getElementById("jp-adv-full-btn");
       if (!root) return;
       const lay = this.layout;
-      if (lay.floating) {
+      const isFull = Boolean(lay.fullscreen);
+      let effectiveW = 420;
+
+      root.classList.toggle("jp-fullscreen", isFull);
+      if (isFull) {
+        root.classList.remove("jp-floating");
+        root.style.width = "100vw";
+        root.style.height = "100vh";
+        root.style.left = "0px";
+        root.style.top = "0px";
+        root.style.right = "0px";
+        effectiveW = window.innerWidth;
+      } else if (lay.floating) {
         root.classList.add("jp-floating");
-        const w = Util.clamp(Number(lay.width) || 440, 340, Math.min(920, window.innerWidth - 20));
-        const h = Util.clamp(Number(lay.height) || 720, 380, window.innerHeight - 20);
+        const maxW = Math.max(360, window.innerWidth - 16);
+        const maxH = Math.max(380, window.innerHeight - 16);
+        const w = Util.clamp(Number(lay.width) || 560, 360, maxW);
+        const h = Util.clamp(Number(lay.height) || 740, 380, maxH);
         const left =
           lay.left !== null
             ? Util.clamp(lay.left, 8, Math.max(8, window.innerWidth - w - 8))
             : Math.max(8, window.innerWidth - w - 16);
-        const top = Util.clamp(Number(lay.top) || 20, 8, Math.max(8, window.innerHeight - h - 8));
+        const top = Util.clamp(Number(lay.top) || 16, 8, Math.max(8, window.innerHeight - h - 8));
         root.style.width = `${w}px`;
         root.style.height = `${h}px`;
         root.style.left = `${left}px`;
         root.style.top = `${top}px`;
         root.style.right = "auto";
-        if (floatBtn) floatBtn.textContent = "📌 停靠";
+        effectiveW = w;
       } else {
         root.classList.remove("jp-floating");
-        const w = Util.clamp(Number(lay.width) || 420, 340, Math.min(860, window.innerWidth - 40));
+        const w = Util.clamp(Number(lay.width) || 420, 340, Math.max(360, window.innerWidth - 40));
         root.style.width = `${w}px`;
         root.style.height = "100vh";
         root.style.left = "auto";
         root.style.top = "0px";
         root.style.right = "0px";
-        if (floatBtn) floatBtn.textContent = "🗗 浮動";
+        effectiveW = w;
       }
+
+      // 寬度 >= 840px（寬浮動／寬停靠／全螢幕）自動啟用高清雙欄分析工作區！
+      root.classList.toggle("jp-wide-mode", isFull || effectiveW >= 840);
+      if (floatBtn) floatBtn.textContent = lay.floating && !isFull ? "📌 停靠" : "🗗 浮動";
+      if (fullBtn) {
+        fullBtn.textContent = isFull ? "↙ 還原" : "⛶ 全螢幕";
+        fullBtn.classList.toggle("jp-btn-purple", isFull);
+      }
+      if (advFullBtn) {
+        advFullBtn.textContent = isFull ? "↙ 還原視窗" : "⛶ 全螢幕";
+      }
+
       Util.saveJson(STORAGE_LAYOUT, lay);
       if (typeof LiveAdvisor !== "undefined" && LiveAdvisor.lastResult) {
-        LiveAdvisor.drawMirrorBoard();
+        requestAnimationFrame(() => LiveAdvisor.drawMirrorBoard());
       }
     },
 
@@ -5104,24 +5683,77 @@
     bindEvents() {
       const $ = (id) => document.getElementById(id);
 
-      $("jp-close-btn").addEventListener("click", () => this.setCollapsed(true));
+      $("jp-close-btn").addEventListener("click", () => {
+        if (this.layout.fullscreen) {
+          this.layout.fullscreen = false;
+          this.applyPanelLayout();
+        }
+        this.setCollapsed(true);
+      });
       $("jp-float-btn").addEventListener("click", () => {
-        this.layout.floating = !this.layout.floating;
+        if (this.layout.fullscreen) {
+          this.layout.fullscreen = false;
+          this.layout.floating = true;
+        } else {
+          this.layout.floating = !this.layout.floating;
+          if (this.layout.floating && (!this.layout.width || this.layout.width < 540)) {
+            this.layout.width = Math.min(980, Math.max(580, Math.round(window.innerWidth * 0.65)));
+            this.layout.height = Math.min(820, Math.max(540, Math.round(window.innerHeight * 0.82)));
+          }
+        }
         this.applyPanelLayout();
+      });
+      const toggleFullscreen = () => {
+        this.layout.fullscreen = !this.layout.fullscreen;
+        this.applyPanelLayout();
+      };
+      $("jp-full-btn").addEventListener("click", toggleFullscreen);
+      $("jp-adv-full-btn").addEventListener("click", toggleFullscreen);
+      $("jp-adv-zin").addEventListener("click", () => {
+        const cur = LiveAdvisor.mirrorZoom > 0 ? LiveAdvisor.mirrorZoom : LiveAdvisor.mirrorGeom ? LiveAdvisor.mirrorGeom.ts : 20;
+        LiveAdvisor.mirrorZoom = Util.clamp(cur + 4, 6, 56);
+        LiveAdvisor.drawMirrorBoard();
+      });
+      $("jp-adv-zout").addEventListener("click", () => {
+        const cur = LiveAdvisor.mirrorZoom > 0 ? LiveAdvisor.mirrorZoom : LiveAdvisor.mirrorGeom ? LiveAdvisor.mirrorGeom.ts : 20;
+        LiveAdvisor.mirrorZoom = Util.clamp(cur - 4, 6, 56);
+        LiveAdvisor.drawMirrorBoard();
+      });
+      $("jp-adv-zfit").addEventListener("click", () => {
+        LiveAdvisor.mirrorZoom = 0;
+        LiveAdvisor.drawMirrorBoard();
       });
 
       let panelDrag = null;
       $("jp-drag-header").addEventListener("mousedown", (ev) => {
-        if (!this.layout.floating || ev.target.closest("button")) return;
+        if (this.layout.fullscreen || !this.layout.floating || ev.target.closest("button")) return;
         const rect = $("jsm-pro-root").getBoundingClientRect();
         panelDrag = { mode: "move", sx: ev.clientX, sy: ev.clientY, origL: rect.left, origT: rect.top };
       });
+      $("jp-drag-header").addEventListener("dblclick", (ev) => {
+        if (ev.target.closest("button")) return;
+        toggleFullscreen();
+      });
       $("jsm-pro-resize-left").addEventListener("mousedown", (ev) => {
+        if (this.layout.fullscreen) return;
         const rect = $("jsm-pro-root").getBoundingClientRect();
         panelDrag = { mode: "left", sx: ev.clientX, origW: rect.width, origL: rect.left };
         ev.preventDefault();
       });
+      $("jsm-pro-resize-right").addEventListener("mousedown", (ev) => {
+        if (this.layout.fullscreen || !this.layout.floating) return;
+        const rect = $("jsm-pro-root").getBoundingClientRect();
+        panelDrag = { mode: "right", sx: ev.clientX, origW: rect.width };
+        ev.preventDefault();
+      });
+      $("jsm-pro-resize-bottom").addEventListener("mousedown", (ev) => {
+        if (this.layout.fullscreen || !this.layout.floating) return;
+        const rect = $("jsm-pro-root").getBoundingClientRect();
+        panelDrag = { mode: "bottom", sy: ev.clientY, origH: rect.height };
+        ev.preventDefault();
+      });
       $("jsm-pro-resize-br").addEventListener("mousedown", (ev) => {
+        if (this.layout.fullscreen || !this.layout.floating) return;
         const rect = $("jsm-pro-root").getBoundingClientRect();
         panelDrag = { mode: "br", sx: ev.clientX, sy: ev.clientY, origW: rect.width, origH: rect.height };
         ev.preventDefault();
@@ -5137,6 +5769,10 @@
             const dx = ev.clientX - panelDrag.sx;
             this.layout.width = panelDrag.origW - dx;
             if (this.layout.floating) this.layout.left = panelDrag.origL + dx;
+          } else if (panelDrag.mode === "right") {
+            this.layout.width = panelDrag.origW + (ev.clientX - panelDrag.sx);
+          } else if (panelDrag.mode === "bottom") {
+            this.layout.height = panelDrag.origH + (ev.clientY - panelDrag.sy);
           } else if (panelDrag.mode === "br") {
             this.layout.width = panelDrag.origW + (ev.clientX - panelDrag.sx);
             this.layout.height = panelDrag.origH + (ev.clientY - panelDrag.sy);
@@ -5149,6 +5785,13 @@
         "mouseup",
         () => {
           panelDrag = null;
+        },
+        listenerOpts
+      );
+      window.addEventListener(
+        "resize",
+        () => {
+          this.applyPanelLayout();
         },
         listenerOpts
       );
@@ -5229,8 +5872,17 @@
         if (!res || !res.boardSnapshot) return;
         const c = $("jsm-mirror-canvas");
         const rect = c.getBoundingClientRect();
-        const x = Util.clamp(Math.floor(((ev.clientX - rect.left) / rect.width) * res.width), 0, res.width - 1);
-        const y = Util.clamp(Math.floor(((ev.clientY - rect.top) / rect.height) * res.height), 0, res.height - 1);
+        const g = LiveAdvisor.mirrorGeom;
+        let x, y;
+        if (g && g.ts > 0) {
+          const rx = ((ev.clientX - rect.left) / rect.width) * g.cssW - g.padLeft;
+          const ry = ((ev.clientY - rect.top) / rect.height) * g.cssH - g.padTop;
+          x = Util.clamp(Math.floor(rx / g.ts), 0, res.width - 1);
+          y = Util.clamp(Math.floor(ry / g.ts), 0, res.height - 1);
+        } else {
+          x = Util.clamp(Math.floor(((ev.clientX - rect.left) / rect.width) * res.width), 0, res.width - 1);
+          y = Util.clamp(Math.floor(((ev.clientY - rect.top) / rect.height) * res.height), 0, res.height - 1);
+        }
         LiveAdvisor.selectedCell = { x, y };
         LiveAdvisor.drawMirrorBoard();
         const t = res.boardSnapshot.getTileXY(x, y);
@@ -5306,19 +5958,23 @@
       $("jp-cap-stop").addEventListener("click", () => ScreenCapture.stopShare());
       $("jp-cap-open-modal").addEventListener("click", () => this.openCaptureModal(true));
       $("jp-cap-auto").addEventListener("click", () => ScreenCapture.autoDetectGrid());
+      $("jp-cap-autodim-roi").addEventListener("click", () => ScreenCapture.detectDimsInRoi(false));
       $("jp-cap-snap").addEventListener("click", () => ScreenCapture.snapRoiToGrid(false));
       $("jp-cap-once").addEventListener("click", () => ScreenCapture.captureAndSync(true));
       $("jp-cap-loop").addEventListener("click", () => ScreenCapture.toggleAutoSync());
       $("jp-cap-cols").addEventListener("change", (e) => {
-        ScreenCapture.cols = Util.clamp(Number(e.target.value) || 30, 5, 50);
+        ScreenCapture.cols = Util.clamp(Number(e.target.value) || 30, 5, 120);
         ScreenCapture.refreshPreviewOnly();
       });
       $("jp-cap-rows").addEventListener("change", (e) => {
-        ScreenCapture.rows = Util.clamp(Number(e.target.value) || 16, 5, 40);
+        ScreenCapture.rows = Util.clamp(Number(e.target.value) || 16, 5, 120);
         ScreenCapture.refreshPreviewOnly();
       });
       $("jp-cap-mines").addEventListener("change", (e) => {
-        ScreenCapture.mines = Util.clamp(Number(e.target.value) || 99, 1, 500);
+        ScreenCapture.mines = Util.clamp(Number(e.target.value) || 99, 1, 9999);
+      });
+      $("jp-cap-autodim").addEventListener("change", (e) => {
+        ScreenCapture.autoDetectDims = Boolean(e.target.checked);
       });
       $("jp-cap-tol").addEventListener("change", (e) => {
         ScreenCapture.tolerant = Boolean(e.target.checked);
@@ -5338,6 +5994,7 @@
 
       $("jp-m-close").addEventListener("click", () => this.openCaptureModal(false));
       $("jp-m-auto").addEventListener("click", () => ScreenCapture.autoDetectGrid());
+      $("jp-m-autodim-roi").addEventListener("click", () => ScreenCapture.detectDimsInRoi(false));
       $("jp-m-snap").addEventListener("click", () => ScreenCapture.snapRoiToGrid(false));
       $("jp-m-sync").addEventListener("click", () => ScreenCapture.captureAndSync(true));
       $("jp-m-reset-prof").addEventListener("click", () => ScreenCapture.resetColorProfiles());
@@ -5398,6 +6055,14 @@
 
           if (inPanel && isInput) {
             ev.stopPropagation();
+            return;
+          }
+
+          if (!ScreenCapture.modalOpen && ev.key === "Escape" && this.layout.fullscreen) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            this.layout.fullscreen = false;
+            this.applyPanelLayout();
             return;
           }
 

@@ -2,7 +2,7 @@
   "use strict";
 
   // JSMinesweeper Pro Suite (GitHub Pages) | Version: 2026.12.23-2338
-  const SUITE_VERSION = "2026.12.26-1523";
+  const SUITE_VERSION = "2026.12.26-1551";
   const IS_STANDALONE = Boolean(window.__JSM_PRO_STANDALONE__);
 
   // 支援熱更新：若頁面已載入舊版面板，先清理舊 DOM、事件與計時器再掛載新版
@@ -1340,8 +1340,23 @@
     lastStableSig: "",
     pendingSig: "",
     pendingCount: 0,
+    mouseShield: true,
+    stableValidGrid: null,
+    pendingGrid: null,
+    pendingResetCount: 0,
+    invalidStreak: 0,
     lastGrid: null,
     lastAnomalies: new Set(),
+
+    resetTemporalState() {
+      this.stableValidGrid = null;
+      this.pendingGrid = null;
+      this.pendingResetCount = 0;
+      this.invalidStreak = 0;
+      this.lastStableSig = "";
+      this.pendingSig = "";
+      this.pendingCount = 0;
+    },
 
     init() {
       this.video.muted = true;
@@ -1356,6 +1371,7 @@
       }
       try {
         this.stopShare();
+        this.resetTemporalState();
         this.stream = await navigator.mediaDevices.getDisplayMedia({
           video: { cursor: "never", frameRate: { ideal: 10, max: 15 } },
           audio: false
@@ -1432,6 +1448,7 @@
         c.height = img.naturalHeight || img.height;
         c.getContext("2d").drawImage(img, 0, 0);
         this.stillSource = c;
+        this.resetTemporalState();
         UI.setCapStatus(`已載入${label}（${c.width}×${c.height}），正在自動偵測盤面...`, "#38bdf8");
         UI.syncRoiInputs();
         UI.updateCapButtons();
@@ -2661,6 +2678,8 @@
       let blackCnt = 0;
       let neutralHighCnt = 0;
       let neutralMidCnt = 0;
+      let pureWhiteCnt = 0;
+      let pureBlackCnt = 0;
       let sumR = 0;
       let sumG = 0;
       let sumB = 0;
@@ -2689,6 +2708,8 @@
           sumSat += s;
           sumLum += lum;
           sumLum2 += lum * lum;
+          if (r >= 240 && g >= 240 && b >= 240 && s < 0.12) pureWhiteCnt++;
+          if (r <= 36 && g <= 36 && b <= 36) pureBlackCnt++;
 
           if ((h < 22 || h > 338) && s > 0.38 && v > 0.66) redCnt++;
           else if ((h < 24 || h > 336) && s > 0.34 && v >= 0.16 && v <= 0.66) maroonCnt++;
@@ -2722,11 +2743,13 @@
       const avgSat = sumSat / t;
       const meanLum = sumLum / t;
       const lumStd = Math.sqrt(Math.max(0, sumLum2 / t - meanLum * meanLum));
+      const cursorLike = pureWhiteCnt / t >= 0.035 && pureBlackCnt / t >= 0.025 && rRed < 0.03 && bgLum < 236;
 
       return {
         bevel,
         bgLum,
         lumStd,
+        cursorLike,
         rRed,
         rBlue,
         rGreen,
@@ -2761,6 +2784,7 @@
     classifyTile(data, width, x0, y0, cw, ch, heightOverride) {
       const height = heightOverride || Math.max(1, Math.floor(data.length / 4 / width));
       const f = this.extractCellFeature(data, width, height, x0, y0, cw, ch);
+      if (this.mouseShield && f.cursorLike) return "C";
 
       // 優先比對使用者點擊學習過的色樣向量
       const profKeys = Object.keys(this.colorProfiles || {});
@@ -2875,11 +2899,143 @@
       this.drawAllPreviews();
     },
 
+    healMouseInterference(rawGrid, force = false) {
+      const rows = rawGrid.length;
+      const cols = rawGrid[0].length;
+      const grid = rawGrid.map((r) => r.slice());
+      let healed = 0;
+
+      const prev =
+        this.stableValidGrid &&
+        this.stableValidGrid.length === rows &&
+        this.stableValidGrid[0].length === cols
+          ? this.stableValidGrid
+          : null;
+
+      let isReset = false;
+      if (prev) {
+        let prevRev = 0, reverted = 0, curRev = 0;
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            if (typeof prev[r][c] === "number") {
+              prevRev++;
+              if (grid[r][c] === "H") reverted++;
+            }
+            if (typeof grid[r][c] === "number") curRev++;
+          }
+        }
+        if (prevRev > 0 && ((curRev === 0 && reverted === prevRev) || (reverted >= 6 && reverted / prevRev > 0.45))) {
+          if (force || ++this.pendingResetCount >= 2) {
+            isReset = true;
+            this.stableValidGrid = null;
+            this.pendingGrid = null;
+            this.pendingResetCount = 0;
+          } else {
+            return { grid: prev.map((r) => r.slice()), healed: reverted };
+          }
+        } else {
+          this.pendingResetCount = 0;
+        }
+      }
+
+      const refPrev = isReset ? null : prev;
+
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          if (grid[r][c] === "C") {
+            grid[r][c] = refPrev ? refPrev[r][c] : "H";
+            healed++;
+          }
+        }
+      }
+
+      if (refPrev) {
+        let revConflict = 0;
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            if (typeof refPrev[r][c] === "number" && grid[r][c] !== refPrev[r][c]) revConflict++;
+          }
+        }
+        if (revConflict > 0 && revConflict <= 18) {
+          for (let r = 0; r < rows; r++) {
+            for (let c = 0; c < cols; c++) {
+              if (typeof refPrev[r][c] === "number" && grid[r][c] !== refPrev[r][c]) {
+                grid[r][c] = refPrev[r][c];
+                healed++;
+              }
+            }
+          }
+        }
+      }
+
+      for (let pass = 0; pass < 2; pass++) {
+        const fakeZeros = [];
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            if (grid[r][c] !== 0) continue;
+            if (refPrev && refPrev[r][c] === 0) continue;
+            let adjH = 0, adjF = 0, adjRev = 0;
+            for (let dr = -1; dr <= 1; dr++) {
+              for (let dc = -1; dc <= 1; dc++) {
+                if (!dr && !dc) continue;
+                const nr = r + dr, nc = c + dc;
+                if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+                const nv = grid[nr][nc];
+                if (nv === "H") adjH++;
+                else if (nv === "F") adjF++;
+                else if (typeof nv === "number") adjRev++;
+              }
+            }
+            if (adjF > 0 || adjH >= 2 || (adjH === 1 && adjRev < 5)) fakeZeros.push([r, c]);
+          }
+        }
+        if (!fakeZeros.length) break;
+        for (const [r, c] of fakeZeros) {
+          grid[r][c] = refPrev ? refPrev[r][c] : "H";
+          healed++;
+        }
+      }
+
+      if (!force && refPrev && this.autoSync) {
+        const pGrid =
+          this.pendingGrid && this.pendingGrid.length === rows && this.pendingGrid[0].length === cols
+            ? this.pendingGrid
+            : null;
+        const nextPending = grid.map((r) => r.slice());
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            if (grid[r][c] !== refPrev[r][c]) {
+              if (!pGrid || pGrid[r][c] !== grid[r][c]) {
+                grid[r][c] = refPrev[r][c];
+                healed++;
+              }
+            }
+          }
+        }
+        this.pendingGrid = nextPending;
+      } else {
+        this.pendingGrid = null;
+      }
+
+      return { grid, healed };
+    },
+
     async captureAndSync(force = false) {
-      const grid = this.extractGridFromFrame();
-      if (!grid) {
+      const rawGrid = this.extractGridFromFrame();
+      if (!rawGrid) {
         if (force) UI.setCapStatus("無法讀取外部影像幀", "#f87171");
         return;
+      }
+      let grid = rawGrid;
+      let healed = 0;
+      if (this.mouseShield) {
+        const hRes = this.healMouseInterference(rawGrid, force);
+        grid = hRes.grid;
+        healed = hRes.healed;
+      } else {
+        for (let r = 0; r < grid.length; r++) {
+          for (let c = 0; c < grid[0].length; c++) if (grid[r][c] === "C") grid[r][c] = "H";
+        }
       }
       this.lastGrid = grid;
       const anoms = JSMBridge.computeLocalAnomalies(grid);
@@ -2887,29 +3043,42 @@
       this.drawAllPreviews();
 
       const sig = grid.map((r) => r.join("")).join("|");
-      if (!force) {
-        if (sig === this.lastStableSig) return;
-        if (sig === this.pendingSig) {
-          this.pendingCount++;
-        } else {
-          this.pendingSig = sig;
-          this.pendingCount = 1;
-          return;
-        }
-        if (this.pendingCount < 2) return;
+      if (!force && sig === this.lastStableSig) {
+        if (healed > 0) UI.setCapStatus(`[${Util.nowTag()}] 🛡 已自動過濾滑鼠干擾（${healed} 格），盤面穩定保持`, "#fbbf24");
+        return;
       }
 
-      this.lastStableSig = sig;
       if (this.mirrorOnly) {
+        const prevBoard = LiveAdvisor.externalBoard;
+        const prevRes = LiveAdvisor.lastResult;
         const mRes = await LiveAdvisor.ingestExternalGrid(grid, this.mines, { tolerant: this.tolerant });
+        if (!mRes.ok && this.mouseShield && !force && prevBoard && prevRes && prevRes.valid && this.invalidStreak < 14) {
+          this.invalidStreak++;
+          LiveAdvisor.externalBoard = prevBoard;
+          LiveAdvisor.lastResult = prevRes;
+          UI.renderAdvisor(prevRes);
+          UI.setCapStatus(`[${Util.nowTag()}] 🛡 已攔截滑鼠／按壓干擾，保持原合法投影`, "#fbbf24");
+          return;
+        }
+        if (mRes.ok) {
+          this.invalidStreak = 0;
+          this.stableValidGrid = grid.map((r) => r.slice());
+          this.lastStableSig = sig;
+        }
+        const hNote = healed > 0 ? `（🛡 濾除滑鼠 ${healed} 格）` : "";
         UI.setCapStatus(
-          `[${Util.nowTag()}] 獨立盤面已更新：${mRes.message}`,
-          mRes.ok ? (mRes.anomalies > 0 ? "#fbbf24" : "#4ade80") : "#f87171"
+          `[${Util.nowTag()}] 獨立盤面已更新：${mRes.message}${hNote}`,
+          mRes.ok ? (mRes.anomalies > 0 || healed > 0 ? "#fbbf24" : "#4ade80") : "#f87171"
         );
         return;
       }
 
       const res = await JSMBridge.syncGridToAnalyser(grid, this.mines, { tolerant: this.tolerant });
+      if (res.ok) {
+        this.invalidStreak = 0;
+        this.stableValidGrid = grid.map((r) => r.slice());
+        this.lastStableSig = sig;
+      }
       LiveAdvisor.clearExternalBoard();
       LiveAdvisor.analyze(true);
       UI.setCapStatus(

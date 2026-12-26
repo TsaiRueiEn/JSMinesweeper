@@ -778,6 +778,8 @@
         <div class="ar-hero-bar">
           <div id="ar-stage-tip" class="ar-hero-text" style="color:#94a3b8;">請先分享遊戲畫面、按 Ctrl+V 貼圖，或點「🎮 先試玩看看」體驗實景 AR 投影。</div>
           <div class="ar-hero-meta">
+            <span id="ar-shield-pill" class="ar-status-chip hidden" style="color:#fde68a;border-color:rgba(251,191,36,0.45);background:rgba(120,53,15,0.45);">🛡 已過濾滑鼠干擾</span>
+            <span id="ar-hover-pill" class="ar-status-chip hidden" style="color:#cbd5e1;"></span>
             <span id="ar-stage-meta">尚未載入</span>
             <button id="ar-btn-exec1" class="btn-sm btn-green hidden">▶ 模擬幫我點 #1</button>
           </div>
@@ -880,12 +882,13 @@
             </div>
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
               <label class="chk"><input id="ar-opt-autodim" type="checkbox" checked /> 自動偵測格數</label>
-              <label class="chk"><input id="ar-opt-tol" type="checkbox" checked /> 游標遮擋容錯</label>
+              <label class="chk" title="自動過濾滑鼠游標遮擋、網頁懸停變色與雙鍵按壓殘影，確保投影不跳動不報錯"><input id="ar-opt-mouse-shield" type="checkbox" checked /> 🛡 防滑鼠干擾</label>
+              <label class="chk"><input id="ar-opt-tol" type="checkbox" checked /> 矛盾容錯</label>
               <label class="chk">
                 更新
                 <select id="ar-fps-sel" style="padding:2px 5px;font-size:11px;">
-                  <option value="2">2 FPS</option>
-                  <option value="4" selected>4 FPS</option>
+                  <option value="3">3 FPS</option>
+                  <option value="5" selected>5 FPS</option>
                   <option value="6">6 FPS</option>
                 </select>
               </label>
@@ -1168,6 +1171,7 @@
         rows: 16,
         mines: 99,
         autoDetectDims: true,
+        mouseShield: true,
         tolerant: true,
         mode: "winrate",
         openingZero: true,
@@ -1190,12 +1194,18 @@
         selectedCell: null,
         autoSync: false,
         syncTimer: null,
-        fps: 4,
+        fps: 5,
         lastGrid: null,
+        stableValidGrid: null,
+        pendingGrid: null,
+        pendingResetCount: 0,
+        invalidStreak: 0,
+        healedCellCount: 0,
         lastAnomalies: new Set(),
         lastFitScore: 0,
         lastSig: "",
         lastResult: null,
+        lastValidResult: null,
         stageGeom: null,
         dragState: null,
 
@@ -1341,6 +1351,18 @@
         // =====================================================================
         // 3. 畫面來源管理
         // =====================================================================
+        resetTemporalState() {
+          this.stableValidGrid = null;
+          this.pendingGrid = null;
+          this.pendingResetCount = 0;
+          this.invalidStreak = 0;
+          this.healedCellCount = 0;
+          this.lastValidResult = null;
+          this.lastSig = "";
+          const sp = $("ar-shield-pill");
+          if (sp) sp.classList.add("hidden");
+        },
+
         async startScreenShare() {
           try {
             if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
@@ -1354,6 +1376,7 @@
             this.stopScreenShare(false);
             SimGame.stop();
             this.stillCanvas = null;
+            this.resetTemporalState();
             this.stream = stream;
             const vid = $("ar-capture-video");
             vid.srcObject = stream;
@@ -1389,6 +1412,7 @@
         async startSimulator(customTilePx = null) {
           this.stopScreenShare(false);
           this.stillCanvas = null;
+          this.resetTemporalState();
           const preset = ($("ar-sim-preset")?.value || "30x16x99").split("x").map(Number);
           const [w, h, m] = preset.length === 3 ? preset : [30, 16, 99];
           SimGame.start(w, h, m, this.openingZero, customTilePx);
@@ -1411,6 +1435,7 @@
           try {
             this.stopScreenShare(false);
             SimGame.stop();
+            this.resetTemporalState();
             const url = URL.createObjectURL(blob);
             const img = new Image();
             await new Promise((resolve, reject) => {
@@ -1476,6 +1501,7 @@
           $("ar-inp-cols").value = String(this.cols);
           $("ar-inp-rows").value = String(this.rows);
           $("ar-inp-mines").value = String(this.mines);
+          if (prevC !== nc || prevR !== nr) this.resetTemporalState();
           this.updateSourceUI();
           return `${label}：${nc}×${nr}${note}，單格 ${pitchPx.toFixed(1)}px`;
         },
@@ -2064,6 +2090,7 @@
           const bgLum = (bgLums[1] + bgLums[2]) * 0.5;
 
           let red = 0, blue = 0, green = 0, dblue = 0, maroon = 0, teal = 0, purple = 0, black = 0, nhigh = 0, nmid = 0;
+          let pureWhite = 0, pureBlack = 0;
           let sumR = 0, sumG = 0, sumB = 0, sumSat = 0, sumLum = 0, sumLum2 = 0, total = 0;
           const xs = x0 + cw * 0.2, xe = x0 + cw * 0.8, ys = y0 + ch * 0.16, ye = y0 + ch * 0.84;
           const sx = Math.max(1, (xe - xs) / 9), sy = Math.max(1, (ye - ys) / 9);
@@ -2074,6 +2101,8 @@
               const lum = lumOf(r, g, b);
               const diff = Math.abs(lum - bgLum);
               total++; sumR += r; sumG += g; sumB += b; sumSat += s; sumLum += lum; sumLum2 += lum * lum;
+              if (r >= 240 && g >= 240 && b >= 240 && s < 0.12) pureWhite++;
+              if (r <= 36 && g <= 36 && b <= 36) pureBlack++;
               if ((h < 22 || h > 338) && s > 0.38 && v > 0.66) red++;
               else if ((h < 24 || h > 336) && s > 0.34 && v >= 0.16 && v <= 0.66) maroon++;
               else if (h >= 195 && h <= 258 && s > 0.36 && v > 0.66) blue++;
@@ -2091,8 +2120,11 @@
           const t = Math.max(1, total);
           const meanLum = sumLum / t;
           const lumStd = Math.sqrt(Math.max(0, sumLum2 / t - meanLum * meanLum));
+          const rPureWhite = pureWhite / t, rPureBlack = pureBlack / t;
+          // 偵測經典白底黑邊滑鼠游標（格內中央同時出現高對比純白與純黑，但非紅旗且背景非純白）
+          const cursorLike = rPureWhite >= 0.035 && rPureBlack >= 0.025 && (red / t) < 0.03 && bgLum < 236;
           return {
-            bevel, bgLum, lumStd,
+            bevel, bgLum, lumStd, cursorLike, rPureWhite, rPureBlack,
             rRed: red / t, rBlue: blue / t, rGreen: green / t, rDarkBlue: dblue / t,
             rMaroon: maroon / t, rTeal: teal / t, rPurple: purple / t, rBlack: black / t,
             rNeutralHigh: nhigh / t, rNeutralMid: nmid / t,
@@ -2106,6 +2138,7 @@
 
         classifyTile(data, width, height, x0, y0, cw, ch) {
           const f = this.extractCellFeature(data, width, height, x0, y0, cw, ch);
+          if (this.mouseShield && f.cursorLike) return "C"; // 滑鼠游標遮擋標記，交由防干擾保護罩還原
           const pKeys = Object.keys(this.colorProfiles || {});
           if (pKeys.length > 0) {
             let bestLbl = null, bestDist = Infinity;
@@ -2652,6 +2685,139 @@
           }
         },
 
+        // =====================================================================
+        // 5.5 三層防滑鼠／懸停／雙鍵按壓干擾保護罩（單調鎖定＋不可能的0排除＋雙幀防抖）
+        // =====================================================================
+        healMouseInterference(rawGrid, force = false) {
+          const rows = rawGrid.length;
+          const cols = rawGrid[0].length;
+          const grid = rawGrid.map((r) => r.slice());
+          let healed = 0;
+
+          const prev =
+            this.stableValidGrid &&
+            this.stableValidGrid.length === rows &&
+            this.stableValidGrid[0].length === cols
+              ? this.stableValidGrid
+              : null;
+
+          // 先檢查是否為「開新局重置」（先前已開格有 >45% 同時變回未開，或全盤歸零）
+          let isReset = false;
+          if (prev) {
+            let prevRev = 0, reverted = 0, curRev = 0;
+            for (let r = 0; r < rows; r++) {
+              for (let c = 0; c < cols; c++) {
+                if (typeof prev[r][c] === "number") {
+                  prevRev++;
+                  if (grid[r][c] === "H") reverted++;
+                }
+                if (typeof grid[r][c] === "number") curRev++;
+              }
+            }
+            if (prevRev > 0 && ((curRev === 0 && reverted === prevRev) || (reverted >= 6 && reverted / prevRev > 0.45))) {
+              if (force || ++this.pendingResetCount >= 2) {
+                isReset = true;
+                this.stableValidGrid = null;
+                this.pendingGrid = null;
+                this.pendingResetCount = 0;
+              } else {
+                // 單幀閃爍先保留舊盤，防止切換視窗瞬間誤判開新局
+                return { grid: prev.map((r) => r.slice()), healed: reverted, isReset: false, heldTransient: true };
+              }
+            } else {
+              this.pendingResetCount = 0;
+            }
+          }
+
+          const refPrev = isReset ? null : prev;
+
+          // 第 1 層：還原被「白底黑邊游標」遮擋的格子 ("C")
+          for (let r = 0; r < rows; r++) {
+            for (let c = 0; c < cols; c++) {
+              if (grid[r][c] === "C") {
+                grid[r][c] = refPrev ? refPrev[r][c] : "H";
+                healed++;
+              }
+            }
+          }
+
+          // 第 2 層：同局「已翻開數字不可逆鎖定」（滑鼠經過已開數字時絕不讓它變成 H/F 或錯數字！）
+          if (refPrev) {
+            let revConflict = 0;
+            for (let r = 0; r < rows; r++) {
+              for (let c = 0; c < cols; c++) {
+                if (typeof refPrev[r][c] === "number" && grid[r][c] !== refPrev[r][c]) revConflict++;
+              }
+            }
+            if (revConflict > 0 && revConflict <= 18) {
+              for (let r = 0; r < rows; r++) {
+                for (let c = 0; c < cols; c++) {
+                  if (typeof refPrev[r][c] === "number" && grid[r][c] !== refPrev[r][c]) {
+                    grid[r][c] = refPrev[r][c];
+                    healed++;
+                  }
+                }
+              }
+            }
+          }
+
+          // 第 3 層：排除數學上不可能的「懸停/按壓偽 0」（未開格因滑鼠懸停或雙鍵按壓變平時會被誤看成 0，但真實 0 絕不會貼著 2+ 顆未開格或旗子！）
+          for (let pass = 0; pass < 2; pass++) {
+            const fakeZeros = [];
+            for (let r = 0; r < rows; r++) {
+              for (let c = 0; c < cols; c++) {
+                if (grid[r][c] !== 0) continue;
+                if (refPrev && refPrev[r][c] === 0) continue; // 已穩定確認的真 0 不動
+                let adjH = 0, adjF = 0, adjRev = 0;
+                for (let dr = -1; dr <= 1; dr++) {
+                  for (let dc = -1; dc <= 1; dc++) {
+                    if (!dr && !dc) continue;
+                    const nr = r + dr, nc = c + dc;
+                    if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+                    const nv = grid[nr][nc];
+                    if (nv === "H") adjH++;
+                    else if (nv === "F") adjF++;
+                    else if (typeof nv === "number") adjRev++;
+                  }
+                }
+                if (adjF > 0 || adjH >= 2 || (adjH === 1 && adjRev < 5)) {
+                  fakeZeros.push([r, c]);
+                }
+              }
+            }
+            if (!fakeZeros.length) break;
+            for (const [r, c] of fakeZeros) {
+              grid[r][c] = refPrev ? refPrev[r][c] : "H";
+              healed++;
+            }
+          }
+
+          // 第 4 層：即時自動同步下的「未開格變化 2 幀防抖」（滑鼠快速劃過盤面造成 1 幀誤判直接攔截，絕不跳動！）
+          if (!force && refPrev && this.autoSync) {
+            const pGrid =
+              this.pendingGrid && this.pendingGrid.length === rows && this.pendingGrid[0].length === cols
+                ? this.pendingGrid
+                : null;
+            const nextPending = grid.map((r) => r.slice());
+            for (let r = 0; r < rows; r++) {
+              for (let c = 0; c < cols; c++) {
+                if (grid[r][c] !== refPrev[r][c]) {
+                  // 若上一幀還沒看到同一變化，先暫存於 pendingGrid，本幀保持原穩定值（僅延遲 1 幀 ≈ 180ms，換取 0 閃爍！）
+                  if (!pGrid || pGrid[r][c] !== grid[r][c]) {
+                    grid[r][c] = refPrev[r][c];
+                    healed++;
+                  }
+                }
+              }
+            }
+            this.pendingGrid = nextPending;
+          } else {
+            this.pendingGrid = null;
+          }
+
+          return { grid, healed, isReset, heldTransient: false };
+        },
+
         async captureAndAnalyze(force = false) {
           if (!this.engineReady) return;
           const t0 = performance.now();
@@ -2661,49 +2827,115 @@
           const ox = p.fx - p.x, oy = p.fy - p.y;
           const cw = p.fw / this.cols, ch = p.fh / this.rows;
           const img = frame.ctx.getImageData(p.x, p.y, p.w, p.h);
-          const grid = [];
+          const rawGrid = [];
           for (let r = 0; r < this.rows; r++) {
             const row = [];
             for (let c = 0; c < this.cols; c++) {
               row.push(this.classifyTile(img.data, p.w, p.h, ox + c * cw, oy + r * ch, cw, ch));
             }
-            grid.push(row);
+            rawGrid.push(row);
           }
+
+          let grid = rawGrid;
+          let healedCount = 0;
+          if (this.mouseShield) {
+            const hRes = this.healMouseInterference(rawGrid, force);
+            grid = hRes.grid;
+            healedCount = hRes.healed;
+          } else {
+            for (let r = 0; r < grid.length; r++) {
+              for (let c = 0; c < grid[0].length; c++) if (grid[r][c] === "C") grid[r][c] = "H";
+            }
+          }
+          this.healedCellCount = healedCount;
           this.lastGrid = grid;
           const anoms = this.computeLocalAnomalies(grid);
           this.lastAnomalies = new Set(anoms);
 
+          const shieldPill = $("ar-shield-pill");
+          const showShield = (txt) => {
+            if (!shieldPill) return;
+            if (txt) { shieldPill.textContent = txt; shieldPill.classList.remove("hidden"); }
+            else shieldPill.classList.add("hidden");
+          };
+
           const sig = `${this.mode}|${this.openingZero}|${this.early5050}|${this.mines}|` + grid.map((r) => r.join("")).join("|");
           if (!force && sig === this.lastSig) {
+            showShield(healedCount > 0 ? `🛡 已自動濾除滑鼠干擾 (${healedCount}格)` : null);
             this.renderMainCanvas();
             this.renderPipFrame();
             return;
           }
-          this.lastSig = sig;
 
-          const b = new Board(0, this.cols, this.rows, this.mines, "", this.openingZero ? "zero" : "safe");
-          let flags = 0;
-          for (let r = 0; r < this.rows; r++) {
-            for (let c = 0; c < this.cols; c++) {
-              const tile = b.getTileXY(c, r);
-              const val = this.tolerant && this.lastAnomalies.has(`${r},${c}`) ? "H" : grid[r][c];
-              if (val === "F") {
-                flags++; tile.setCovered(true); if (!tile.isFlagged()) tile.toggleFlag();
-              } else if (val === "H") {
-                tile.setCovered(true);
-              } else {
-                tile.setCovered(false); tile.setValue(Number(val) || 0);
+          const buildBoardFromGrid = (g, anomSet) => {
+            const b = new Board(0, this.cols, this.rows, this.mines, "", this.openingZero ? "zero" : "safe");
+            let flags = 0;
+            for (let r = 0; r < this.rows; r++) {
+              for (let c = 0; c < this.cols; c++) {
+                const tile = b.getTileXY(c, r);
+                const val = this.tolerant && anomSet.has(`${r},${c}`) ? "H" : g[r][c];
+                if (val === "F") {
+                  flags++; tile.setCovered(true); if (!tile.isFlagged()) tile.toggleFlag();
+                } else if (val === "H") {
+                  tile.setCovered(true);
+                } else {
+                  tile.setCovered(false); tile.setValue(Number(val) || 0);
+                }
+              }
+            }
+            b.num_bombs = this.mines;
+            b.bombs_left = this.mines - flags;
+            return b;
+          };
+
+          let res = await this.analyzeBoard(buildBoardFromGrid(grid, this.lastAnomalies));
+
+          // 若滑鼠停在某顆未開格造成局部矛盾，自動嘗試回滾本次新增異動格以保住合法盤面！
+          if (!res.valid && this.mouseShield && this.stableValidGrid && this.stableValidGrid.length === this.rows && this.stableValidGrid[0].length === this.cols) {
+            const changed = [];
+            for (let r = 0; r < this.rows; r++) {
+              for (let c = 0; c < this.cols; c++) {
+                if (grid[r][c] !== this.stableValidGrid[r][c]) changed.push([r, c]);
+              }
+            }
+            if (changed.length > 0 && changed.length <= 12) {
+              const rolled = grid.map((r) => r.slice());
+              for (const [r, c] of changed) rolled[r][c] = this.stableValidGrid[r][c];
+              const rolledAnom = new Set(this.computeLocalAnomalies(rolled));
+              const res2 = await this.analyzeBoard(buildBoardFromGrid(rolled, rolledAnom));
+              if (res2.valid) {
+                grid = rolled;
+                this.lastGrid = grid;
+                this.lastAnomalies = rolledAnom;
+                res = res2;
+                healedCount += changed.length;
               }
             }
           }
-          b.num_bombs = this.mines;
-          b.bombs_left = this.mines - flags;
 
-          const res = await this.analyzeBoard(b);
           res.elapsedMs = Math.round(performance.now() - t0);
           res.anomalies = anoms.length;
-          this.lastResult = res;
 
+          // 零閃爍保底：若為即時同步中短暫滑鼠遮擋／按壓動畫導致無解，先沿用上一幀合法 AR 投影（最多保持 ~3 秒），絕不閃爍清空畫面！
+          if (!res.valid && this.mouseShield && !force && this.lastValidResult && this.invalidStreak < 14) {
+            this.invalidStreak++;
+            showShield("🛡 已攔截滑鼠／按壓干擾（投影穩定保持）");
+            this.renderMainCanvas();
+            this.renderPipFrame();
+            return;
+          }
+
+          if (res.valid) {
+            this.invalidStreak = 0;
+            this.stableValidGrid = grid.map((r) => r.slice());
+            this.lastValidResult = res;
+            showShield(healedCount > 0 ? `🛡 已自動濾除滑鼠干擾 (${healedCount}格)` : null);
+          } else {
+            showShield(null);
+          }
+
+          this.lastSig = sig;
+          this.lastResult = res;
           this.renderSidebar(res);
           this.renderMainCanvas();
           this.renderPipFrame();
@@ -3339,10 +3571,15 @@
             else { this.selectedCell = { x: p50.x, y: p50.y }; this.renderMainCanvas(); this.renderPipFrame(); }
           });
 
-          $("ar-inp-cols").addEventListener("change", (e) => { this.cols = clamp(e.target.value, 5, 120); this.captureAndAnalyze(true); this.updateSourceUI(); });
-          $("ar-inp-rows").addEventListener("change", (e) => { this.rows = clamp(e.target.value, 5, 120); this.captureAndAnalyze(true); this.updateSourceUI(); });
+          $("ar-inp-cols").addEventListener("change", (e) => { this.cols = clamp(e.target.value, 5, 120); this.resetTemporalState(); this.captureAndAnalyze(true); this.updateSourceUI(); });
+          $("ar-inp-rows").addEventListener("change", (e) => { this.rows = clamp(e.target.value, 5, 120); this.resetTemporalState(); this.captureAndAnalyze(true); this.updateSourceUI(); });
           $("ar-inp-mines").addEventListener("change", (e) => { this.mines = clamp(e.target.value, 1, 9999); this.captureAndAnalyze(true); this.updateSourceUI(); });
           $("ar-opt-autodim").addEventListener("change", (e) => { this.autoDetectDims = e.target.checked; });
+          $("ar-opt-mouse-shield").addEventListener("change", (e) => {
+            this.mouseShield = e.target.checked;
+            if (!this.mouseShield) this.resetTemporalState();
+            this.captureAndAnalyze(true);
+          });
           $("ar-opt-tol").addEventListener("change", (e) => { this.tolerant = e.target.checked; this.captureAndAnalyze(true); });
           $("ar-fps-sel").addEventListener("change", (e) => { this.fps = Number(e.target.value) || 4; if (this.autoSync) this.toggleAutoSync(true); });
 
@@ -3512,16 +3749,34 @@
             this.hoverCell = cell;
             if (changed) {
               this.renderMainCanvas();
-              if (cell && this.lastResult && this.lastResult.boardSnapshot) {
-                const t = this.lastResult.boardSnapshot.getTileXY(cell.x, cell.y);
-                const p = this.lastResult.tileProbs ? this.lastResult.tileProbs[t.index] : -1;
-                const rec = (this.lastResult.top10 || []).find((it) => it.x === cell.x && it.y === cell.y);
-                if (rec) this.setStageTip(`👉 (${cell.x},${cell.y}) 推薦 #${rec.rank} ${rec.actionText}（安全 ${(rec.safety1 * 100).toFixed(rec.safety1 === 1 ? 0 : 1)}%・${rec.step2Desc}）`, "#38bdf8");
-                else if (t.isCovered() && p >= 0) this.setStageTip(`🔍 (${cell.x},${cell.y}) 安全率 ${(p * 100).toFixed(1)}%｜地雷率 ${((1 - p) * 100).toFixed(1)}%`, "#cbd5e1");
+              const hp = $("ar-hover-pill");
+              if (hp) {
+                if (cell && this.lastResult && this.lastResult.boardSnapshot) {
+                  const t = this.lastResult.boardSnapshot.getTileXY(cell.x, cell.y);
+                  const p = this.lastResult.tileProbs ? this.lastResult.tileProbs[t.index] : -1;
+                  const rec = (this.lastResult.top10 || []).find((it) => it.x === cell.x && it.y === cell.y);
+                  if (rec) {
+                    hp.textContent = `游標 (${cell.x},${cell.y}) #${rec.rank} 安全${(rec.safety1 * 100).toFixed(rec.safety1 === 1 ? 0 : 1)}%`;
+                    hp.classList.remove("hidden");
+                  } else if (t.isCovered() && p >= 0) {
+                    hp.textContent = `游標 (${cell.x},${cell.y}) 安全${(p * 100).toFixed(1)}%`;
+                    hp.classList.remove("hidden");
+                  } else {
+                    hp.classList.add("hidden");
+                  }
+                } else {
+                  hp.classList.add("hidden");
+                }
               }
             }
           });
-          canvas.addEventListener("mouseleave", () => { this.hoverCell = null; this.calibMousePt = null; this.renderMainCanvas(); });
+          canvas.addEventListener("mouseleave", () => {
+            this.hoverCell = null;
+            this.calibMousePt = null;
+            const hp = $("ar-hover-pill");
+            if (hp) hp.classList.add("hidden");
+            this.renderMainCanvas();
+          });
 
           window.addEventListener("mousemove", (ev) => {
             if (!this.dragState) return;

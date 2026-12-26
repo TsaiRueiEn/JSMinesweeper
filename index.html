@@ -2,7 +2,7 @@
 <meta name="viewport" content="width=device-width">
 <html>
 <head>
-    <meta charset="ISO-8859-1">
+    <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1, shrink-to-fit=yes">
     <link rel="stylesheet" href="Minesweeper/client/main.css">
     <link rel="icon" type="image/png" href="resources/images/flagged.png" />
@@ -439,6 +439,7 @@
   (function () {
     var s = document.createElement('script');
     s.src = 'jsm_pro_suite.js?t=' + Date.now();
+    s.charset = 'utf-8';
     s.defer = true;
     document.body.appendChild(s);
   })();

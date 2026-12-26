@@ -1,0 +1,2984 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/png" href="resources/images/flagged.png" />
+  <title>JSM Pro AR — 方案A 實景投影＋永遠置頂懸浮小窗測試頁</title>
+  <style>
+    :root {
+      --bg: #070d19;
+      --panel: #0f172a;
+      --card: #111c33;
+      --border: #1e293b;
+      --accent: #38bdf8;
+      --green: #4ade80;
+      --amber: #fbbf24;
+      --red: #f87171;
+      --purple: #a78bfa;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      font-size: 12px;
+      line-height: 1.4;
+      overflow: hidden;
+    }
+    .ar-app {
+      display: flex;
+      flex-direction: column;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+    }
+    .ar-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 14px;
+      background: linear-gradient(135deg, #0b1325, #172554);
+      border-bottom: 1px solid #1e3a8a;
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+    .ar-brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .ar-brand-title {
+      font-size: 15px;
+      font-weight: 800;
+      color: #f8fafc;
+      letter-spacing: 0.2px;
+    }
+    .ar-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: #1e293b;
+      color: #94a3b8;
+      white-space: nowrap;
+    }
+    .ar-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    button, select, input[type="number"] {
+      background: #1e293b;
+      color: #f8fafc;
+      border: 1px solid #334155;
+      border-radius: 7px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.14s, border-color 0.14s, transform 0.08s;
+      font-family: inherit;
+    }
+    button:hover { background: #2b3b54; border-color: #475569; }
+    button:active { transform: translateY(1px); }
+    input[type="number"], select { cursor: text; font-weight: 500; padding: 4px 6px; }
+    select { cursor: pointer; }
+    .btn-blue { background: linear-gradient(135deg, #0284c7, #2563eb); border-color: #38bdf8; }
+    .btn-blue:hover { background: linear-gradient(135deg, #0369a1, #1d4ed8); }
+    .btn-green { background: linear-gradient(135deg, #15803d, #16a34a); border-color: #4ade80; }
+    .btn-green:hover { background: linear-gradient(135deg, #166534, #15803d); }
+    .btn-purple { background: linear-gradient(135deg, #6d28d9, #7c3aed); border-color: #a78bfa; }
+    .btn-purple:hover { background: linear-gradient(135deg, #5b21b6, #6d28d9); }
+    .btn-amber { background: #b45309; border-color: #f59e0b; }
+    .btn-red { background: #b91c1c; border-color: #f87171; }
+    .btn-sm { padding: 3px 8px; font-size: 11px; }
+    .ar-link {
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      padding: 5px 9px;
+      border-radius: 7px;
+      background: #1e293b;
+      border: 1px solid #334155;
+      color: #cbd5e1;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .ar-link:hover { background: #334155; color: #fff; }
+
+    .ar-main {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 410px;
+      gap: 10px;
+      padding: 10px;
+      overflow: hidden;
+    }
+    @media (max-width: 1020px) {
+      .ar-main {
+        grid-template-columns: 1fr;
+        grid-template-rows: minmax(280px, 54%) minmax(240px, 46%);
+      }
+    }
+    .ar-stage-col {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    .ar-stage-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      background: #0b1222;
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .ar-seg {
+      display: inline-flex;
+      gap: 4px;
+      background: #070d19;
+      padding: 3px;
+      border-radius: 8px;
+      border: 1px solid #1e293b;
+    }
+    .ar-seg button {
+      border: none;
+      background: transparent;
+      color: #94a3b8;
+      padding: 4px 9px;
+      font-size: 11px;
+      border-radius: 6px;
+    }
+    .ar-seg button.active {
+      background: #2563eb;
+      color: #fff;
+      box-shadow: 0 2px 8px rgba(37, 99, 235, 0.45);
+    }
+    .ar-stage-wrap {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: auto;
+      background: radial-gradient(circle at center, #0d1629 0%, #030712 100%);
+      position: relative;
+      padding: 10px;
+    }
+    #ar-main-canvas {
+      display: block;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.72);
+      border-radius: 6px;
+      cursor: crosshair;
+      user-select: none;
+    }
+    .ar-stage-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      background: #0b1222;
+      border-top: 1px solid var(--border);
+      font-size: 11px;
+      color: #cbd5e1;
+      flex-wrap: wrap;
+    }
+    .ar-calib-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 10px;
+      background: #0d162b;
+      border-top: 1px solid #1e3a8a;
+      flex-wrap: wrap;
+      font-size: 11px;
+    }
+    .ar-side {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-height: 0;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+    .ar-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      flex-shrink: 0;
+    }
+    .ar-card-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 700;
+      color: #f8fafc;
+    }
+    .ar-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+    .ar-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+    .ar-grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
+    .ar-stat {
+      background: #091020;
+      border: 1px solid #1e293b;
+      border-radius: 7px;
+      padding: 5px 6px;
+      text-align: center;
+    }
+    .ar-stat-lbl { font-size: 10px; color: var(--muted); }
+    .ar-stat-val { font-size: 13px; font-weight: 800; color: #f8fafc; margin-top: 1px; }
+    .ar-5050-bar {
+      background: rgba(136, 19, 55, 0.5);
+      border: 1px solid #f43f5e;
+      border-radius: 8px;
+      padding: 6px 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      color: #fecdd3;
+      font-size: 11px;
+    }
+    .ar-table-wrap {
+      flex: 1;
+      min-height: 150px;
+      max-height: 310px;
+      overflow-y: auto;
+      border: 1px solid #1e293b;
+      border-radius: 7px;
+      background: #091020;
+    }
+    table.ar-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11px;
+    }
+    table.ar-table th {
+      position: sticky;
+      top: 0;
+      background: #0f172a;
+      color: #94a3b8;
+      text-align: left;
+      padding: 5px 5px;
+      border-bottom: 1px solid #1e293b;
+      font-weight: 700;
+    }
+    table.ar-table td {
+      padding: 5px 5px;
+      border-bottom: 1px solid #111c33;
+      vertical-align: middle;
+    }
+    table.ar-table tr.ar-row { cursor: pointer; }
+    table.ar-table tr.ar-row:hover { background: rgba(56, 189, 248, 0.14); }
+    table.ar-table tr.ar-row-1 { background: rgba(250, 204, 21, 0.11); }
+    table.ar-table tr.ar-row-5050 { background: rgba(244, 63, 94, 0.16); }
+    .ar-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 900;
+      background: #1e293b;
+      color: #e2e8f0;
+    }
+    .ar-badge.r1 { background: #facc15; color: #020617; }
+    .ar-badge.r2 { background: #38bdf8; color: #020617; }
+    .ar-badge.r3 { background: #4ade80; color: #020617; }
+    .ar-badge.r50 { background: #f43f5e; color: #fff; }
+    .hidden { display: none !important; }
+    label.chk {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      color: #cbd5e1;
+      font-size: 11px;
+      user-select: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="ar-app">
+    <!-- 頂部工具列 -->
+    <header class="ar-header">
+      <div class="ar-brand">
+        <span class="ar-brand-title">🎯 JSM Pro AR</span>
+        <span class="ar-pill" style="background:#312e81;color:#c4b5fd;">方案A：實景投影＋永遠置頂小窗</span>
+        <span id="ar-source-badge" class="ar-pill">待機中（零注入／0 封號風險）</span>
+      </div>
+      <div class="ar-actions">
+        <button id="ar-btn-share" class="btn-blue" title="分享你的外部踩地雷視窗或螢幕，即時把推薦投影在真實盤面上">📡 開始分享螢幕</button>
+        <div style="display:inline-flex;gap:4px;align-items:center;">
+          <button id="ar-btn-sim" class="btn-green" title="無需先開外部遊戲，直接載入內建模擬 3D 踩地雷體驗即時實景 AR 疊加與置頂懸浮小窗">🎮 載入內建模擬踩地雷</button>
+          <select id="ar-sim-preset" title="內建模擬器測試盤面尺寸" style="padding:4px 6px;font-size:11px;">
+            <option value="30x16x99">模擬 30×16 (99雷)</option>
+            <option value="20x14x58">模擬 20×14 (自訂58雷)</option>
+            <option value="16x16x40">模擬 16×16 (40雷)</option>
+            <option value="9x9x10">模擬 9×9 (10雷)</option>
+          </select>
+        </div>
+        <button id="ar-btn-img" title="上傳截圖檔或直接按 Ctrl+V 貼上截圖">🖼️ 匯入截圖</button>
+        <input id="ar-img-file" type="file" accept="image/*" class="hidden" />
+        <button id="ar-btn-stop" class="btn-red hidden">⏹ 停止分享</button>
+        <button id="ar-btn-pip" class="btn-purple" title="彈出永遠置頂於踩地雷視窗上方的實景 AR 投影小窗（Chrome/Edge 116+ 支援互動式 Document PiP，其他自動切換 Video PiP）">🪟 永遠置頂懸浮窗 (PiP)</button>
+        <a class="ar-link" href="pro.html">🧭 獨立工作站</a>
+        <a class="ar-link" href="index.html?board=30x16x99">原版</a>
+      </div>
+    </header>
+
+    <!-- 主雙欄工作區 -->
+    <main class="ar-main">
+      <!-- 左側：實景 AR 投影舞台 -->
+      <section class="ar-stage-col">
+        <div class="ar-stage-bar">
+          <div class="ar-seg">
+            <button id="ar-view-ar" class="active" data-view="ar">🎯 實景 AR 投影</button>
+            <button id="ar-view-mirror" data-view="mirror">🪞 純淨獨立盤面</button>
+            <button id="ar-view-calib" data-view="calib">✂️ 校準紅框與色樣</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <label class="chk" title="調整投影圖層透明度">
+              透明度 <input id="ar-opacity" type="range" min="20" max="100" value="78" style="width:74px;vertical-align:middle;" />
+              <span id="ar-opacity-val" style="min-width:30px;color:#38bdf8;font-weight:700;">78%</span>
+            </label>
+            <label class="chk"><input id="ar-opt-tint" type="checkbox" checked /> 安全/雷著色</label>
+            <label class="chk"><input id="ar-opt-prob" type="checkbox" /> 機率%</label>
+            <label class="chk"><input id="ar-opt-rank" type="checkbox" checked /> Top10</label>
+            <label class="chk"><input id="ar-opt-ruler" type="checkbox" checked /> 座標尺</label>
+            <div style="display:inline-flex;gap:3px;align-items:center;">
+              <button id="ar-zout" class="btn-sm">－</button>
+              <button id="ar-zfit" class="btn-sm"><span id="ar-zoom-lbl">自動</span></button>
+              <button id="ar-zin" class="btn-sm">＋</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="ar-canvas-wrap" class="ar-stage-wrap">
+          <canvas id="ar-main-canvas" width="900" height="520"></canvas>
+        </div>
+
+        <!-- 校準模式工具條（切到 ✂️ 校準紅框與色樣時展開） -->
+        <div id="ar-calib-bar" class="ar-calib-bar hidden">
+          <button id="ar-cal-auto" class="btn-sm btn-blue">🤖 全畫面自動辨識盤面</button>
+          <button id="ar-cal-dim" class="btn-sm">📐 依紅框算格數</button>
+          <button id="ar-cal-snap" class="btn-sm">🧲 1px吸附對齊</button>
+          <button id="ar-cal-labels" class="btn-sm btn-blue">🏷 辨識標籤(開)</button>
+          <button id="ar-cal-pick" class="btn-sm">🎯 點格學色樣(關)</button>
+          <span style="color:#64748b;">|</span>
+          <span style="color:#94a3b8;">微調:</span>
+          <button class="btn-sm" data-nudge="0,-1,0,0">↑</button>
+          <button class="btn-sm" data-nudge="0,1,0,0">↓</button>
+          <button class="btn-sm" data-nudge="-1,0,0,0">←</button>
+          <button class="btn-sm" data-nudge="1,0,0,0">→</button>
+          <button class="btn-sm" data-nudge="0,0,-1,0">寬-</button>
+          <button class="btn-sm" data-nudge="0,0,1,0">寬+</button>
+          <button class="btn-sm" data-nudge="0,0,0,-1">高-</button>
+          <button class="btn-sm" data-nudge="0,0,0,1">高+</button>
+          <span style="color:#64748b;">|</span>
+          <span id="ar-learn-wrap" style="display:inline-flex;gap:2px;align-items:center;flex-wrap:wrap;">
+            <span style="color:#fbbf24;">修正為:</span>
+            <button class="btn-sm ar-learn-btn" data-val="H">H</button>
+            <button class="btn-sm ar-learn-btn" data-val="F">F</button>
+            <button class="btn-sm ar-learn-btn" data-val="0">0</button>
+            <button class="btn-sm ar-learn-btn" data-val="1">1</button>
+            <button class="btn-sm ar-learn-btn" data-val="2">2</button>
+            <button class="btn-sm ar-learn-btn" data-val="3">3</button>
+            <button class="btn-sm ar-learn-btn" data-val="4">4</button>
+            <button class="btn-sm ar-learn-btn" data-val="5">5</button>
+            <button class="btn-sm ar-learn-btn" data-val="6">6</button>
+            <button class="btn-sm ar-learn-btn" data-val="7">7</button>
+            <button class="btn-sm ar-learn-btn" data-val="8">8</button>
+            <button id="ar-cal-reset-prof" class="btn-sm">重置色樣</button>
+          </span>
+        </div>
+
+        <div class="ar-stage-foot">
+          <div id="ar-stage-tip" style="color:#94a3b8;">請點擊上方「📡 開始分享螢幕」、「🎮 載入內建模擬踩地雷」或直接按 Ctrl+V 貼上遊戲截圖！</div>
+          <div id="ar-stage-meta" style="color:#64748b;white-space:nowrap;">尚未載入畫面</div>
+        </div>
+      </section>
+
+      <!-- 右側：即時局勢 + 優先級 + Top10 + 同步/PiP 控制台 -->
+      <aside class="ar-side">
+        <!-- 儀表板與模式切換 -->
+        <div class="ar-card">
+          <div class="ar-card-title">
+            <span>📊 即時局勢與策略優先級</span>
+            <span id="ar-status-pill" class="ar-pill" style="background:#091020;color:#38bdf8;">待命中</span>
+          </div>
+          <div class="ar-grid-4">
+            <div class="ar-stat">
+              <div class="ar-stat-lbl">校準勝率</div>
+              <div id="ar-kpi-win" class="ar-stat-val" style="color:#fbbf24;">--</div>
+            </div>
+            <div class="ar-stat">
+              <div class="ar-stat-lbl">剩餘組合</div>
+              <div id="ar-kpi-sols" class="ar-stat-val" style="color:#38bdf8;font-size:11px;">--</div>
+            </div>
+            <div class="ar-stat">
+              <div class="ar-stat-lbl">剩雷 / 安全</div>
+              <div id="ar-kpi-safe" class="ar-stat-val" style="font-size:11px;">--</div>
+            </div>
+            <div class="ar-stat">
+              <div class="ar-stat-lbl">辨識耗時</div>
+              <div id="ar-kpi-ms" class="ar-stat-val" style="color:#4ade80;font-size:11px;">--</div>
+            </div>
+          </div>
+          <div class="ar-grid-3">
+            <button class="ar-mode-btn btn-blue" data-mode="winrate">🏆 最高勝率</button>
+            <button class="ar-mode-btn" data-mode="efficiency">⚡ 最高效率</button>
+            <button class="ar-mode-btn" data-mode="speed">⏱ 最短用時</button>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;background:#091020;border:1px solid #1e293b;border-radius:7px;padding:5px 8px;">
+            <label class="chk"><input id="ar-opt-zero" type="checkbox" checked /> 首手必開空 (Modern)</label>
+            <label class="chk" style="color:#fda4af;"><input id="ar-opt-5050" type="checkbox" checked /> ⚡ 必然50/50先猜省時</label>
+          </div>
+          <div id="ar-5050-bar" class="ar-5050-bar hidden">
+            <div id="ar-5050-txt"></div>
+            <button id="ar-5050-go" class="btn-sm btn-red" style="white-space:nowrap;">🎲 標記先猜</button>
+          </div>
+        </div>
+
+        <!-- 盤面辨識與即時同步控制 -->
+        <div class="ar-card">
+          <div class="ar-card-title">
+            <span>📡 擷取辨識與自訂盤面（5×5～120×120）</span>
+            <button id="ar-btn-sim-reset" class="btn-sm hidden" title="重開一局內建模擬遊戲">🔄 重開模擬</button>
+          </div>
+          <div class="ar-grid-3">
+            <div><div class="ar-stat-lbl">欄(5~120)</div><input id="ar-inp-cols" type="number" min="5" max="120" value="30" style="width:100%;" /></div>
+            <div><div class="ar-stat-lbl">列(5~120)</div><input id="ar-inp-rows" type="number" min="5" max="120" value="16" style="width:100%;" /></div>
+            <div><div class="ar-stat-lbl">雷數(1~9999)</div><input id="ar-inp-mines" type="number" min="1" max="9999" value="99" style="width:100%;" /></div>
+          </div>
+          <div class="ar-grid-3">
+            <button id="ar-btn-auto" class="btn-sm" title="全畫面自動尋找棋盤位置與自訂格數">🤖 自動辨識</button>
+            <button id="ar-btn-sync" class="btn-sm btn-green">📸 立即分析</button>
+            <button id="ar-btn-loop" class="btn-sm">🔄 即時同步(關)</button>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+            <label class="chk"><input id="ar-opt-autodim" type="checkbox" checked /> 自動算自訂格數</label>
+            <label class="chk"><input id="ar-opt-tol" type="checkbox" checked /> 局部矛盾容錯</label>
+            <label class="chk">
+              FPS
+              <select id="ar-fps-sel" style="padding:2px 4px;font-size:11px;">
+                <option value="2">2</option>
+                <option value="4" selected>4</option>
+                <option value="6">6</option>
+              </select>
+            </label>
+          </div>
+          <div id="ar-cap-msg" style="font-size:11px;color:#38bdf8;word-break:break-word;">提示：按「🎮 載入內建模擬踩地雷」可直接點盤面體驗實景 AR 投影與置頂懸浮小窗！</div>
+        </div>
+
+        <!-- Top 10 推薦列表 -->
+        <div class="ar-card" style="flex:1;min-height:190px;">
+          <div class="ar-card-title">
+            <span>🏅 2步精確推薦 Top 10（滑鼠預覽插旗箭頭）</span>
+            <button id="ar-btn-exec1" class="btn-sm btn-green hidden">▶ 模擬點擊 #1</button>
+          </div>
+          <div class="ar-table-wrap">
+            <table class="ar-table">
+              <thead>
+                <tr>
+                  <th style="width:24px;">#</th>
+                  <th style="width:76px;">動作/座標</th>
+                  <th style="width:42px;">安全</th>
+                  <th>2步進展與插旗指引</th>
+                  <th style="width:28px;" id="ar-th-act"></th>
+                </tr>
+              </thead>
+              <tbody id="ar-top10-body">
+                <tr><td colspan="5" style="text-align:center;color:#64748b;padding:16px;">等待畫面載入...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 方案A 永遠置頂懸浮窗說明與備援控制 -->
+        <div class="ar-card" style="background:linear-gradient(135deg,#171235,#111c33);border-color:#4c1d95;">
+          <div class="ar-card-title">
+            <span>🪟 方案A 永遠置頂懸浮小窗 (Always-on-Top)</span>
+            <span id="ar-pip-status" class="ar-pill" style="background:#2e1065;color:#d8b4fe;">偵測中</span>
+          </div>
+          <div style="font-size:11px;color:#cbd5e1;line-height:1.45;">
+            開啟後會在螢幕最上層彈出<strong>永遠置頂的實景 AR 投影小窗</strong>，直接擺在你正在玩的踩地雷視窗旁邊或上方，完全不碰原遊戲網頁（0 封號風險）。
+          </div>
+          <div class="ar-grid-2">
+            <button id="ar-pip-main-btn" class="btn-purple">🪟 開啟互動置頂窗</button>
+            <button id="ar-pip-video-btn" title="強制使用 Chrome 原生無邊框視訊子母畫面（適用所有系統）">📺 純視訊子母畫面</button>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- 隱藏視訊元素（供 getDisplayMedia 與 Video PiP 備援使用） -->
+  <video id="ar-capture-video" muted playsinline style="display:none;"></video>
+  <video id="ar-pip-video" muted playsinline style="display:none;"></video>
+
+  <!-- 載入 13 支純 JS 數學求解引擎（零原版介面） -->
+  <script src="Minesweeper/Utility/PrimeSieve.js"></script>
+  <script src="Minesweeper/Utility/Binomial.js"></script>
+  <script src="Minesweeper/client/Tile.js"></script>
+  <script src="Minesweeper/client/Board.js"></script>
+  <script src="Minesweeper/client/MinesweeperGame.js"></script>
+  <script src="Minesweeper/client/SolutionCounter.js"></script>
+  <script src="Minesweeper/client/solver_probability_engine.js"></script>
+  <script src="Minesweeper/client/Brute_force.js"></script>
+  <script src="Minesweeper/client/BruteForceAnalysis.js"></script>
+  <script src="Minesweeper/client/EfficiencyHelper.js"></script>
+  <script src="Minesweeper/client/FiftyFiftyHelper.js"></script>
+  <script src="Minesweeper/client/LongTermRiskHelper.js"></script>
+  <script src="Minesweeper/client/solver_main.js"></script>
+
+  <script>
+    (function () {
+      "use strict";
+
+      // =======================================================================
+      // 0. 無頭純求解引擎全域必要常數
+      // =======================================================================
+      const BINOMIAL_MAX_N = 65000;
+      const BINOMIAL_MAX_K = 1000;
+      window.binomialCache = new BinomialCache(5000, BINOMIAL_MAX_K, new Binomial(BINOMIAL_MAX_N, BINOMIAL_MAX_K));
+      window.oldrng = false;
+      window.PLAY_CLIENT_SIDE = true;
+      window.docNgMode = { checked: false };
+      window.sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      window.showMessage = () => {};
+
+      const STORAGE_ROI = "jsm_ar_roi_v1";
+      const STORAGE_PROFILES = "jsm_pro_color_profiles_v3";
+
+      const $ = (id) => document.getElementById(id);
+      const clamp = (v, lo, hi) => {
+        const n = Number(v);
+        return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : lo;
+      };
+      const loadJson = (k, fb) => {
+        try { const r = localStorage.getItem(k); return r ? JSON.parse(r) : fb; } catch (_) { return fb; }
+      };
+      const saveJson = (k, v) => {
+        try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {}
+      };
+      const fmtBigSci = (val) => {
+        if (val === null || val === undefined) return "--";
+        let bi;
+        try { bi = typeof val === "bigint" ? val : BigInt(val); } catch (_) { return String(val); }
+        if (bi <= 0n) return "0";
+        if (bi < 1000000n) return bi.toLocaleString();
+        const s = bi.toString();
+        const sup = { "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴", "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹" };
+        return `${s[0]}.${s.slice(1, 3)}×10${String(s.length - 1).split("").map((c) => sup[c] || c).join("")}`;
+      };
+
+      // =======================================================================
+      // 1. 內建逼真 3D 模擬踩地雷視窗（將真實 ServerGame 渲染為外部畫面，走完整 OCR→AR→PiP 流程！）
+      // =======================================================================
+      const SimGame = {
+        active: false,
+        board: null,
+        width: 30,
+        height: 16,
+        mines: 99,
+        tilePx: 26,
+        frameCanvas: document.createElement("canvas"),
+        boardRect: { x: 40, y: 82, w: 780, h: 416 },
+
+        start(w, h, m, zeroStart = true) {
+          this.active = true;
+          this.width = w;
+          this.height = h;
+          this.mines = m;
+          this.tilePx = w > 24 ? 26 : w > 18 ? 30 : 34;
+          const id = getNextGameID().id;
+          this.board = new Board(id, w, h, m, 0, zeroStart ? "zero" : "safe");
+          const padX = 40;
+          const topBar = 82;
+          const padBottom = 34;
+          const bw = w * this.tilePx;
+          const bh = h * this.tilePx;
+          this.boardRect = { x: padX, y: topBar, w: bw, h: bh };
+          this.frameCanvas.width = bw + padX * 2;
+          this.frameCanvas.height = topBar + bh + padBottom;
+          this.renderFrame();
+        },
+
+        stop() {
+          this.active = false;
+          this.board = null;
+        },
+
+        async actOnCell(x, y, actionCode) {
+          if (!this.active || !this.board || this.board.isGameover()) return false;
+          const t = this.board.getTileXY(x, y);
+          if (!t) return false;
+          if (actionCode === ACTION_CLEAR) {
+            if (!t.isCovered() || t.isFlagged()) return false;
+            if (!this.board.isStarted()) this.board.setStarted();
+          } else if (actionCode === ACTION_FLAG) {
+            if (!t.isCovered()) return false;
+          } else if (actionCode === ACTION_CHORD) {
+            if (t.isCovered() || t.getValue() <= 0) return false;
+            if (this.board.adjacentFlagsPlaced(t) !== t.getValue()) return false;
+          }
+          const reply = await handleActions({
+            header: this.board.getMessageHeader(),
+            actions: [{ index: t.index, action: actionCode }]
+          });
+          if (reply) {
+            applyResults(this.board, reply);
+            if (reply.header.status === WON) this.board.setGameWon();
+            else if (reply.header.status === LOST) this.board.setGameLost();
+          }
+          this.renderFrame();
+          return true;
+        },
+
+        async execRec(item) {
+          if (!this.active || !this.board || !item || this.board.isGameover()) return false;
+          if (item.action === "chord") {
+            const actions = [];
+            for (const ft of item.flagTargets || []) {
+              const lt = this.board.getTileXY(ft.x, ft.y);
+              if (lt && lt.isCovered() && !lt.isFlagged()) {
+                actions.push({ index: lt.index, action: ACTION_FLAG });
+              }
+            }
+            const wt = this.board.getTileXY(item.x, item.y);
+            if (!wt) return false;
+            actions.push({ index: wt.index, action: ACTION_CHORD });
+            const reply = await handleActions({ header: this.board.getMessageHeader(), actions });
+            if (reply) {
+              applyResults(this.board, reply);
+              if (reply.header.status === WON) this.board.setGameWon();
+              else if (reply.header.status === LOST) this.board.setGameLost();
+            }
+            this.renderFrame();
+            return true;
+          }
+          return this.actOnCell(item.x, item.y, ACTION_CLEAR);
+        },
+
+        renderFrame() {
+          if (!this.board) return;
+          const ctx = this.frameCanvas.getContext("2d");
+          const W = this.frameCanvas.width;
+          const H = this.frameCanvas.height;
+          const br = this.boardRect;
+          const ts = this.tilePx;
+
+          // 模擬外部桌面與經典掃雷視窗外框（真實測試全畫面自動偵測能力！）
+          ctx.fillStyle = "#182030";
+          ctx.fillRect(0, 0, W, H);
+          ctx.fillStyle = "#bdbdbd";
+          ctx.fillRect(br.x - 14, 16, br.w + 28, br.h + 80);
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 3;
+          ctx.strokeRect(br.x - 13, 17, br.w + 26, br.h + 78);
+
+          // 頂部計雷器與笑臉列
+          ctx.fillStyle = "#c0c0c0";
+          ctx.fillRect(br.x, 26, br.w, 46);
+          ctx.strokeStyle = "#7b7b7b";
+          ctx.lineWidth = 2;
+          ctx.strokeRect(br.x, 26, br.w, 46);
+          ctx.fillStyle = "#140404";
+          ctx.fillRect(br.x + 10, 34, 62, 30);
+          ctx.fillStyle = "#ff2424";
+          ctx.font = "900 22px ui-monospace, monospace";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(String(Math.max(0, this.board.bombs_left)).padStart(3, "0"), br.x + 41, 50);
+
+          // 中央笑臉狀態
+          const fx = br.x + br.w / 2;
+          ctx.fillStyle = "#facc15";
+          ctx.beginPath();
+          ctx.arc(fx, 49, 14, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = "#000";
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+          ctx.fillStyle = "#000";
+          ctx.font = "700 13px sans-serif";
+          ctx.fillText(this.board.isGameover() ? (this.board.won ? "😎" : "😵") : "🙂", fx, 50);
+
+          // 繪製經典 3D 踩地雷格子
+          const numColors = {
+            1: "#0000ff",
+            2: "#008000",
+            3: "#ff0000",
+            4: "#000080",
+            5: "#800000",
+            6: "#008080",
+            7: "#000000",
+            8: "#787878"
+          };
+
+          for (let y = 0; y < this.height; y++) {
+            for (let x = 0; x < this.width; x++) {
+              const t = this.board.getTileXY(x, y);
+              const px = br.x + x * ts;
+              const py = br.y + y * ts;
+              if (t.isCovered()) {
+                ctx.fillStyle = "#c0c0c0";
+                ctx.fillRect(px, py, ts, ts);
+                const bev = Math.max(2, Math.round(ts * 0.11));
+                ctx.fillStyle = "#ffffff";
+                ctx.fillRect(px, py, ts, bev);
+                ctx.fillRect(px, py, bev, ts);
+                ctx.fillStyle = "#7b7b7b";
+                ctx.fillRect(px, py + ts - bev, ts, bev);
+                ctx.fillRect(px + ts - bev, py, bev, ts);
+
+                if (t.isFlagged()) {
+                  ctx.fillStyle = "#000000";
+                  ctx.fillRect(px + ts * 0.48, py + ts * 0.24, Math.max(2, ts * 0.09), ts * 0.5);
+                  ctx.fillRect(px + ts * 0.28, py + ts * 0.72, ts * 0.44, Math.max(2, ts * 0.1));
+                  ctx.fillStyle = "#ff1010";
+                  ctx.beginPath();
+                  ctx.moveTo(px + ts * 0.52, py + ts * 0.18);
+                  ctx.lineTo(px + ts * 0.2, py + ts * 0.36);
+                  ctx.lineTo(px + ts * 0.52, py + ts * 0.52);
+                  ctx.closePath();
+                  ctx.fill();
+                } else if (this.board.isGameover() && t.isBomb()) {
+                  ctx.fillStyle = t.exploded ? "#ef4444" : "#c0c0c0";
+                  ctx.fillRect(px + 1, py + 1, ts - 2, ts - 2);
+                  ctx.fillStyle = "#000";
+                  ctx.beginPath();
+                  ctx.arc(px + ts / 2, py + ts / 2, ts * 0.28, 0, Math.PI * 2);
+                  ctx.fill();
+                }
+              } else {
+                ctx.fillStyle = "#c6c6c6";
+                ctx.fillRect(px, py, ts, ts);
+                ctx.strokeStyle = "#848484";
+                ctx.lineWidth = 1;
+                ctx.strokeRect(px + 0.5, py + 0.5, ts - 1, ts - 1);
+                const v = t.getValue();
+                if (v > 0) {
+                  ctx.fillStyle = numColors[v] || "#000";
+                  ctx.font = `900 ${Math.round(ts * 0.68)}px "Segoe UI", Arial, sans-serif`;
+                  ctx.textAlign = "center";
+                  ctx.textBaseline = "middle";
+                  ctx.fillText(String(v), px + ts / 2, py + ts / 2 + 1);
+                }
+              }
+            }
+          }
+        }
+      };
+
+      // =======================================================================
+      // 2. 核心狀態與實景 AR 投影＋求解＋OCR＋PiP 控制器
+      // =======================================================================
+      const App = {
+        engineReady: false,
+        stream: null,
+        stillCanvas: null,
+        offCanvas: document.createElement("canvas"),
+        offCtx: null,
+        roi: loadJson(STORAGE_ROI, { x: 0.08, y: 0.14, w: 0.84, h: 0.78 }),
+        colorProfiles: loadJson(STORAGE_PROFILES, {}),
+        cols: 30,
+        rows: 16,
+        mines: 99,
+        autoDetectDims: true,
+        tolerant: true,
+        mode: "winrate", // winrate | efficiency | speed
+        openingZero: true,
+        early5050: true,
+        viewMode: "ar", // ar | mirror | calib
+        opacity: 0.78,
+        optTint: true,
+        optProb: false,
+        optRank: true,
+        optRuler: true,
+        zoom: 0, // 0 = auto
+        showCalibLabels: true,
+        pickCellMode: false,
+        selectedCalibCell: null,
+        hoverRank: -1,
+        hoverCell: null,
+        selectedCell: null,
+        autoSync: false,
+        syncTimer: null,
+        fps: 4,
+        lastGrid: null,
+        lastAnomalies: new Set(),
+        lastSig: "",
+        lastResult: null,
+        stageGeom: null,
+        dragState: null,
+
+        // Always-on-Top PiP state
+        pipWin: null,
+        pipCanvas: null,
+        pipStreamCanvas: document.createElement("canvas"),
+        pipVideoActive: false,
+        pipRenderTimer: null,
+
+        async init() {
+          this.offCtx = this.offCanvas.getContext("2d", { willReadFrequently: true });
+          this.pipStreamCanvas.width = 960;
+          this.pipStreamCanvas.height = 580;
+
+          try {
+            await solver(null, {});
+            this.engineReady = true;
+          } catch (err) {
+            this.setCapMsg("求解引擎初始化失敗：" + err.message, "#f87171");
+          }
+
+          this.bindEvents();
+          this.updatePipSupportBadge();
+          this.renderMainCanvas();
+          // 持續更新實景視訊背景（不需重算求解，平滑顯示你的滑鼠與遊戲畫面！）
+          setInterval(() => {
+            if (this.stream && this.getMediaSource()) {
+              this.renderMainCanvas();
+              this.renderPipFrame();
+            }
+          }, 90);
+        },
+
+        updatePipSupportBadge() {
+          const el = $("ar-pip-status");
+          if (!el) return;
+          if (this.pipWin && !this.pipWin.closed) {
+            el.textContent = "互動置頂窗開啟中";
+            el.style.background = "#052e16";
+            el.style.color = "#4ade80";
+          } else if (this.pipVideoActive) {
+            el.textContent = "視訊 PiP 開啟中";
+            el.style.background = "#052e16";
+            el.style.color = "#4ade80";
+          } else if ("documentPictureInPicture" in window) {
+            el.textContent = "支援互動置頂窗";
+            el.style.background = "#2e1065";
+            el.style.color = "#d8b4fe";
+          } else if (document.pictureInPictureEnabled) {
+            el.textContent = "支援視訊 PiP";
+            el.style.background = "#1e3a8a";
+            el.style.color = "#93c5fd";
+          } else {
+            el.textContent = "瀏覽器不支援 PiP";
+            el.style.background = "#451a03";
+            el.style.color = "#fbbf24";
+          }
+        },
+
+        getMediaSource() {
+          const vid = $("ar-capture-video");
+          if (this.stream && vid && vid.videoWidth && vid.videoHeight) {
+            return { el: vid, w: vid.videoWidth, h: vid.videoHeight, kind: "screen" };
+          }
+          if (SimGame.active && SimGame.frameCanvas.width) {
+            return { el: SimGame.frameCanvas, w: SimGame.frameCanvas.width, h: SimGame.frameCanvas.height, kind: "sim" };
+          }
+          if (this.stillCanvas && this.stillCanvas.width) {
+            return { el: this.stillCanvas, w: this.stillCanvas.width, h: this.stillCanvas.height, kind: "image" };
+          }
+          return null;
+        },
+
+        grabFrame() {
+          const src = this.getMediaSource();
+          if (!src) return null;
+          if (this.offCanvas.width !== src.w || this.offCanvas.height !== src.h) {
+            this.offCanvas.width = src.w;
+            this.offCanvas.height = src.h;
+          }
+          this.offCtx.drawImage(src.el, 0, 0, src.w, src.h);
+          return { vw: src.w, vh: src.h, ctx: this.offCtx, kind: src.kind };
+        },
+
+        getRoiPixels() {
+          const src = this.getMediaSource();
+          const vw = src ? src.w : 1280;
+          const vh = src ? src.h : 720;
+          return {
+            vw,
+            vh,
+            x: Math.round(this.roi.x * vw),
+            y: Math.round(this.roi.y * vh),
+            w: Math.max(20, Math.round(this.roi.w * vw)),
+            h: Math.max(20, Math.round(this.roi.h * vh))
+          };
+        },
+
+        setRoiPixels(x, y, w, h) {
+          const src = this.getMediaSource();
+          const vw = src ? src.w : 1280;
+          const vh = src ? src.h : 720;
+          const cw = clamp(w, 20, vw);
+          const ch = clamp(h, 20, vh);
+          const cx = clamp(x, 0, Math.max(0, vw - cw));
+          const cy = clamp(y, 0, Math.max(0, vh - ch));
+          this.roi = { x: cx / vw, y: cy / vh, w: cw / vw, h: ch / vh };
+          saveJson(STORAGE_ROI, this.roi);
+        },
+
+        setCapMsg(msg, color = "#38bdf8") {
+          const el = $("ar-cap-msg");
+          if (el) { el.textContent = msg; el.style.color = color; }
+        },
+
+        setStageTip(msg, color = "#94a3b8") {
+          const el = $("ar-stage-tip");
+          if (el) { el.textContent = msg; el.style.color = color; }
+        },
+
+        updateSourceUI() {
+          const src = this.getMediaSource();
+          const badge = $("ar-source-badge");
+          const stopBtn = $("ar-btn-stop");
+          const simResetBtn = $("ar-btn-sim-reset");
+          const exec1Btn = $("ar-btn-exec1");
+          if (stopBtn) stopBtn.classList.toggle("hidden", !this.stream);
+          if (simResetBtn) simResetBtn.classList.toggle("hidden", !SimGame.active);
+          if (exec1Btn) exec1Btn.classList.toggle("hidden", !SimGame.active);
+          if (badge) {
+            if (!src) {
+              badge.textContent = "待機中（零注入／0 封號風險）";
+              badge.style.background = "#1e293b";
+              badge.style.color = "#94a3b8";
+            } else if (src.kind === "screen") {
+              badge.textContent = `📡 實景螢幕擷取中 (${src.w}×${src.h})`;
+              badge.style.background = "#052e16";
+              badge.style.color = "#4ade80";
+            } else if (src.kind === "sim") {
+              badge.textContent = `🎮 內建模擬踩地雷 (${SimGame.width}×${SimGame.height}・可直接點格試玩)`;
+              badge.style.background = "#064e3b";
+              badge.style.color = "#6ee7b7";
+            } else {
+              badge.textContent = `🖼️ 靜態截圖 (${src.w}×${src.h})`;
+              badge.style.background = "#1e3a8a";
+              badge.style.color = "#93c5fd";
+            }
+          }
+          const meta = $("ar-stage-meta");
+          if (meta) {
+            meta.textContent = src ? `${this.cols}×${this.rows} (${this.mines}雷)｜來源 ${src.w}×${src.h}` : "尚未載入畫面";
+          }
+        },
+
+        // =====================================================================
+        // 3. 畫面來源：螢幕分享 / 內建模擬遊戲 / 圖片匯入與 Ctrl+V 貼圖
+        // =====================================================================
+        async startScreenShare() {
+          try {
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+              this.setCapMsg("瀏覽器不支援螢幕分享，請使用桌面版 Chrome / Edge（HTTPS 或 localhost）", "#f87171");
+              return;
+            }
+            const stream = await navigator.mediaDevices.getDisplayMedia({
+              video: { cursor: "never", frameRate: { ideal: 15, max: 30 } },
+              audio: false
+            });
+            this.stopScreenShare(false);
+            SimGame.stop();
+            this.stillCanvas = null;
+            this.stream = stream;
+            const vid = $("ar-capture-video");
+            vid.srcObject = stream;
+            await vid.play();
+            stream.getVideoTracks()[0].addEventListener("ended", () => this.stopScreenShare(true));
+
+            this.updateSourceUI();
+            this.setCapMsg("已取得螢幕畫面，正在自動辨識盤面位置與格數...", "#4ade80");
+            await new Promise((r) => setTimeout(r, 240));
+            this.autoDetectBoard();
+            this.captureAndAnalyze(true);
+            if (!this.autoSync) this.toggleAutoSync(true);
+          } catch (err) {
+            this.setCapMsg(`已取消分享或權限不足：${err.message || err}`, "#fbbf24");
+          }
+        },
+
+        stopScreenShare(updateUi = true) {
+          if (this.stream) {
+            this.stream.getTracks().forEach((t) => t.stop());
+            this.stream = null;
+          }
+          const vid = $("ar-capture-video");
+          if (vid) vid.srcObject = null;
+          if (this.autoSync) this.toggleAutoSync(false);
+          if (updateUi) {
+            this.updateSourceUI();
+            this.renderMainCanvas();
+            this.renderPipFrame();
+          }
+        },
+
+        startSimulator() {
+          this.stopScreenShare(false);
+          this.stillCanvas = null;
+          const preset = ($("ar-sim-preset")?.value || "30x16x99").split("x").map(Number);
+          const [w, h, m] = preset.length === 3 ? preset : [30, 16, 99];
+          SimGame.start(w, h, m, this.openingZero);
+          this.cols = w;
+          this.rows = h;
+          this.mines = m;
+          $("ar-inp-cols").value = String(w);
+          $("ar-inp-rows").value = String(h);
+          $("ar-inp-mines").value = String(m);
+          this.updateSourceUI();
+          // 走真實全畫面自動辨識流程找出模擬器棋盤位置！
+          this.autoDetectBoard();
+          // 若自動偵測預估自訂雷數與模擬器真實雷數不同，回填真實雷數（對自訂 20×14×58）
+          this.mines = m;
+          $("ar-inp-mines").value = String(m);
+          this.captureAndAnalyze(true);
+          this.setStageTip("🎮 模擬器已就緒！你可以「左鍵點開／右鍵插旗」直接點左側實景盤面，或按右側「▶ 模擬點擊 #1」體驗即時 AR 投影與置頂小窗！", "#4ade80");
+        },
+
+        async loadImageBlob(blob, label = "截圖") {
+          if (!blob) return;
+          try {
+            this.stopScreenShare(false);
+            SimGame.stop();
+            const url = URL.createObjectURL(blob);
+            const img = new Image();
+            await new Promise((resolve, reject) => {
+              img.onload = resolve;
+              img.onerror = reject;
+              img.src = url;
+            });
+            URL.revokeObjectURL(url);
+            const c = document.createElement("canvas");
+            c.width = img.naturalWidth || img.width;
+            c.height = img.naturalHeight || img.height;
+            c.getContext("2d").drawImage(img, 0, 0);
+            this.stillCanvas = c;
+            this.updateSourceUI();
+            this.setCapMsg(`已載入${label}（${c.width}×${c.height}），正在自動辨識盤面...`, "#38bdf8");
+            this.autoDetectBoard();
+            this.captureAndAnalyze(true);
+          } catch (err) {
+            this.setCapMsg(`載入${label}失敗：${err.message || err}`, "#f87171");
+          }
+        },
+
+        toggleAutoSync(forceState) {
+          this.autoSync = typeof forceState === "boolean" ? forceState : !this.autoSync;
+          if (this.syncTimer) {
+            clearInterval(this.syncTimer);
+            this.syncTimer = null;
+          }
+          if (this.autoSync) {
+            const ms = Math.max(150, Math.round(1000 / clamp(this.fps, 1, 6)));
+            this.syncTimer = setInterval(() => this.captureAndAnalyze(false), ms);
+            this.captureAndAnalyze(true);
+          }
+          const btn = $("ar-btn-loop");
+          if (btn) {
+            btn.textContent = this.autoSync ? "🔄 即時同步(運作中)" : "🔄 即時同步(關)";
+            btn.classList.toggle("btn-green", this.autoSync);
+          }
+        },
+
+        // =====================================================================
+        // 4. 全畫面自訂盤面自動偵測（支援 5×5～120×120 ＋ 通用全階諧波抑制）
+        // =====================================================================
+        applyDetectedDims(cols, rows, pitchPx, label) {
+          const prevC = this.cols;
+          const prevR = this.rows;
+          const nc = clamp(Math.round(cols), 5, 120);
+          const nr = clamp(Math.round(rows), 5, 120);
+          this.cols = nc;
+          this.rows = nr;
+          const presets = { "9x9": 10, "16x16": 40, "30x16": 99, "16x30": 99 };
+          const pk = `${nc}x${nr}`;
+          let note = "";
+          if (presets[pk]) {
+            this.mines = presets[pk];
+            note = `（標準 ${this.mines} 雷）`;
+          } else {
+            const wasPreset = Boolean(presets[`${prevC}x${prevR}`]) && (prevC !== nc || prevR !== nr);
+            const maxM = Math.min(9999, Math.max(1, nc * nr - 9));
+            if (wasPreset || this.mines > maxM || this.mines < 1) {
+              this.mines = clamp(Math.round(nc * nr * 0.206), 1, maxM);
+              note = `（自訂預估 ${this.mines} 雷，可微調）`;
+            } else {
+              note = `（自訂 ${this.mines} 雷）`;
+            }
+          }
+          $("ar-inp-cols").value = String(this.cols);
+          $("ar-inp-rows").value = String(this.rows);
+          $("ar-inp-mines").value = String(this.mines);
+          this.updateSourceUI();
+          return `${label}：${nc}×${nr}${note}，單格約 ${Math.round(pitchPx)}px`;
+        },
+
+        detectDimsInRoi(silent = false) {
+          const frame = this.grabFrame();
+          if (!frame) return null;
+          const p = this.getRoiPixels();
+          if (p.w < 40 || p.h < 40) return null;
+          const data = frame.ctx.getImageData(p.x, p.y, p.w, p.h).data;
+          const rw = p.w;
+          const rh = p.h;
+          const gray = new Uint8Array(rw * rh);
+          for (let i = 0, j = 0; i < gray.length; i++, j += 4) {
+            gray[i] = (data[j] * 30 + data[j + 1] * 59 + data[j + 2] * 11) / 100;
+          }
+          const colE = new Float32Array(rw);
+          const rowE = new Float32Array(rh);
+          const yStep = Math.max(1, Math.floor(rh / 120));
+          const xStep = Math.max(1, Math.floor(rw / 120));
+          let ySamp = 0;
+          for (let y = 1; y < rh - 1; y += yStep) {
+            const off = y * rw;
+            ySamp++;
+            for (let x = 1; x < rw - 1; x++) {
+              const d = Math.min(60, Math.abs(gray[off + x] - gray[off + x - 1]));
+              if (d >= 7) colE[x] += d;
+            }
+          }
+          let xSamp = 0;
+          for (let x = 1; x < rw - 1; x += xStep) {
+            xSamp++;
+            for (let y = 1; y < rh - 1; y++) {
+              const d = Math.min(60, Math.abs(gray[y * rw + x] - gray[(y - 1) * rw + x]));
+              if (d >= 7) rowE[y] += d;
+            }
+          }
+          for (let x = 0; x < rw; x++) colE[x] /= Math.max(1, ySamp);
+          for (let y = 0; y < rh; y++) rowE[y] /= Math.max(1, xSamp);
+
+          const peakWin = (arr, pos, len, wide) => {
+            const idx = clamp(Math.round(pos), 1, len - 2);
+            return wide ? Math.max(arr[idx], arr[idx - 1], arr[idx + 1]) : arr[idx];
+          };
+          const scoreAxis = (arr, len, count) => {
+            const step = len / count;
+            const useWide = step >= 14;
+            const maxShift = Math.min(4, Math.floor(step * 0.25));
+            let bestRes = { contrast: -1e9 };
+            for (let sh = -maxShift; sh <= maxShift; sh++) {
+              const lineVals = [];
+              let lineSum = 0;
+              let midSum = 0;
+              for (let k = 1; k < count; k++) {
+                const v = peakWin(arr, k * step + sh, len, useWide);
+                lineVals.push(v);
+                lineSum += v;
+              }
+              lineVals.sort((a, b) => a - b);
+              const p25 = lineVals.length > 0 ? lineVals[Math.floor(lineVals.length * 0.25)] : 0;
+              for (let k = 0; k < count; k++) midSum += arr[clamp(Math.round((k + 0.5) * step + sh), 1, len - 2)];
+              const lineAvg = lineSum / Math.max(1, count - 1);
+              const midAvg = midSum / Math.max(1, count);
+              const contrast = lineAvg * 0.45 + p25 * 0.55 - midAvg * 0.95;
+              if (contrast > bestRes.contrast) bestRes = { contrast };
+            }
+            return bestRes;
+          };
+
+          const minCols = Math.max(5, Math.ceil(rw / 96));
+          const maxCols = Math.min(120, Math.floor(rw / 8));
+          const minRows = Math.max(5, Math.ceil(rh / 96));
+          const maxRows = Math.min(120, Math.floor(rh / 8));
+          const colCache = new Map();
+          const rowCache = new Map();
+          for (let c = minCols; c <= maxCols; c++) colCache.set(c, scoreAxis(colE, rw, c));
+          for (let r = minRows; r <= maxRows; r++) rowCache.set(r, scoreAxis(rowE, rh, r));
+
+          let best = { score: -1e9, cols: this.cols, rows: this.rows, pitch: rw / this.cols };
+          for (let c = minCols; c <= maxCols; c++) {
+            const cw = rw / c;
+            const sc = colCache.get(c);
+            if (sc.contrast <= 0.4) continue;
+            for (let r = minRows; r <= maxRows; r++) {
+              const ch = rh / r;
+              const aspectDiff = Math.abs(cw - ch) / Math.max(cw, ch);
+              if (aspectDiff > 0.16) continue;
+              const sr = rowCache.get(r);
+              if (sr.contrast <= 0.4) continue;
+              let harmonicPenalty = 1.0;
+              for (let m = 2; c * m <= maxCols && r * m <= maxRows; m++) {
+                const cm = colCache.get(c * m);
+                const rm = rowCache.get(r * m);
+                if (cm && rm && cm.contrast > sc.contrast * 0.55 && rm.contrast > sr.contrast * 0.55) {
+                  harmonicPenalty = 0.2;
+                  break;
+                }
+              }
+              const totalScore = (sc.contrast + sr.contrast) * (1 - aspectDiff * 0.9) * harmonicPenalty;
+              if (totalScore > best.score) best = { score: totalScore, cols: c, rows: r, pitch: (cw + ch) * 0.5 };
+            }
+          }
+          if (best.score <= -1e8) return null;
+          const msg = this.applyDetectedDims(best.cols, best.rows, best.pitch, "紅框自動辨識");
+          this.snapRoiToGrid(true);
+          if (!silent) {
+            this.setCapMsg(`✅ ${msg}`, "#4ade80");
+            this.captureAndAnalyze(true);
+          }
+          return best;
+        },
+
+        autoDetectBoard() {
+          const frame = this.grabFrame();
+          if (!frame) {
+            this.setCapMsg("尚未載入任何畫面（請分享螢幕、開啟模擬器或貼上截圖）", "#fbbf24");
+            return;
+          }
+          if (!this.autoDetectDims) {
+            this.snapRoiToGrid(false);
+            this.captureAndAnalyze(true);
+            return;
+          }
+          const { vw, vh, ctx } = frame;
+          const fullData = ctx.getImageData(0, 0, vw, vh).data;
+          const step = vw > 1100 ? 2 : 1;
+          const sw = Math.floor(vw / step);
+          const sh = Math.floor(vh / step);
+          const gray = new Uint8Array(sw * sh);
+          for (let y = 0; y < sh; y++) {
+            const sy = y * step;
+            for (let x = 0; x < sw; x++) {
+              const idx = (sy * vw + x * step) * 4;
+              gray[y * sw + x] = (fullData[idx] * 30 + fullData[idx + 1] * 59 + fullData[idx + 2] * 11) / 100;
+            }
+          }
+          const gx = new Uint8Array(sw * sh);
+          const gy = new Uint8Array(sw * sh);
+          const colProf = new Float32Array(sw);
+          const rowProf = new Float32Array(sh);
+          for (let y = 1; y < sh - 1; y++) {
+            const off = y * sw;
+            for (let x = 1; x < sw - 1; x++) {
+              const i = off + x;
+              const dx = Math.min(60, Math.abs(gray[i] - gray[i - 1]));
+              const dy = Math.min(60, Math.abs(gray[i] - gray[i - sw]));
+              gx[i] = dx;
+              gy[i] = dy;
+              if (dx >= 8) colProf[x] += dx;
+              if (dy >= 8) rowProf[y] += dy;
+            }
+          }
+          const pMin = Math.max(4, Math.floor(Math.min(sw, sh) / 125));
+          const pMax = Math.min(64, Math.floor(Math.min(sw, sh) / 5));
+          const pitchScores = [];
+          for (let d = pMin; d <= pMax; d++) {
+            let ax = 0, ay = 0;
+            for (let x = 2; x + d < sw - 2; x++) ax += colProf[x] * colProf[x + d];
+            for (let y = 2; y + d < sh - 2; y++) ay += rowProf[y] * rowProf[y + d];
+            pitchScores.push({ d, score: (ax / Math.max(1, sw - d)) * (ay / Math.max(1, sh - d)) });
+          }
+          pitchScores.sort((a, b) => b.score - a.score);
+          const candPitches = new Set();
+          for (let d = pMin; d <= Math.min(36, pMax); d++) candPitches.add(d);
+          for (let i = 0; i < Math.min(8, pitchScores.length); i++) {
+            const d = pitchScores[i].d;
+            candPitches.add(d);
+            if (Math.round(d / 2) >= pMin) candPitches.add(Math.round(d / 2));
+            if (Math.round(d / 3) >= pMin) candPitches.add(Math.round(d / 3));
+          }
+
+          let best = { score: -1e9, x0: 0, y0: 0, cols: this.cols, rows: this.rows, pitch: 24 / step };
+          for (const pitch of candPitches) {
+            let bestOx = 0, bestOxS = -1e9;
+            for (let ox = 1; ox < pitch + 1 && ox < sw - 2; ox++) {
+              let s = 0, cnt = 0;
+              for (let x = ox; x < sw - 2; x += pitch) {
+                s += Math.max(colProf[x], colProf[x - 1], colProf[x + 1]);
+                const mx = x + Math.round(pitch * 0.5);
+                if (mx < sw - 1) s -= colProf[mx] * 0.85;
+                cnt++;
+              }
+              if (cnt > 0 && s / cnt > bestOxS) { bestOxS = s / cnt; bestOx = ox; }
+            }
+            let bestOy = 0, bestOyS = -1e9;
+            for (let oy = 1; oy < pitch + 1 && oy < sh - 2; oy++) {
+              let s = 0, cnt = 0;
+              for (let y = oy; y < sh - 2; y += pitch) {
+                s += Math.max(rowProf[y], rowProf[y - 1], rowProf[y + 1]);
+                const my = y + Math.round(pitch * 0.5);
+                if (my < sh - 1) s -= rowProf[my] * 0.85;
+                cnt++;
+              }
+              if (cnt > 0 && s / cnt > bestOyS) { bestOyS = s / cnt; bestOy = oy; }
+            }
+            const maxC = Math.floor((sw - 2 - bestOx) / pitch);
+            const maxR = Math.floor((sh - 2 - bestOy) / pitch);
+            if (maxC < 5 || maxR < 5) continue;
+
+            const cellScores = new Float32Array(maxR * maxC);
+            const posVals = [];
+            const sStep = Math.max(1, Math.floor(pitch / 4));
+            const tight = pitch <= 6;
+            for (let r = 0; r < maxR; r++) {
+              const y0 = bestOy + r * pitch, y1 = y0 + pitch, ym = y0 + (pitch >> 1);
+              for (let c = 0; c < maxC; c++) {
+                const x0 = bestOx + c * pitch, x1 = x0 + pitch, xm = x0 + (pitch >> 1);
+                let vB = 0, vM = 0, hB = 0, hM = 0, vc = 0, hc = 0;
+                for (let dy = 1; dy < pitch; dy += sStep) {
+                  const yy = (y0 + dy) * sw;
+                  vB += tight ? gx[yy + x0] + gx[yy + x1] : Math.max(gx[yy + x0], gx[yy + x0 + 1]) + Math.max(gx[yy + x1], gx[yy + x1 - 1]);
+                  vM += gx[yy + xm] * 2;
+                  vc++;
+                }
+                for (let dx = 1; dx < pitch; dx += sStep) {
+                  const xx = x0 + dx;
+                  hB += tight ? gy[y0 * sw + xx] + gy[y1 * sw + xx] : Math.max(gy[y0 * sw + xx], gy[(y0 + 1) * sw + xx]) + Math.max(gy[y1 * sw + xx], gy[(y1 - 1) * sw + xx]);
+                  hM += gy[ym * sw + xx] * 2;
+                  hc++;
+                }
+                const vSc = (vB - vM * 0.9) / Math.max(1, vc * 2);
+                const hSc = (hB - hM * 0.9) / Math.max(1, hc * 2);
+                const sc = Math.min(vSc, hSc) * 0.65 + (vSc + hSc) * 0.175;
+                cellScores[r * maxC + c] = sc;
+                if (sc > 1.5) posVals.push(sc);
+              }
+            }
+            if (posVals.length < 25) continue;
+            posVals.sort((a, b) => a - b);
+            const tau = Math.max(2.2, posVals[Math.floor(posVals.length * 0.75)] * 0.42);
+            let rectBest = { sum: 0, c0: 0, c1: 0, r0: 0, r1: 0 };
+            const colSum = new Float32Array(maxC);
+            for (let r0 = 0; r0 < maxR; r0++) {
+              colSum.fill(0);
+              for (let r1 = r0; r1 < Math.min(maxR, r0 + 120); r1++) {
+                const rowBase = r1 * maxC;
+                for (let c = 0; c < maxC; c++) colSum[c] += cellScores[rowBase + c] - tau;
+                if (r1 - r0 + 1 < 5) continue;
+                let cur = 0, startC = 0;
+                for (let c = 0; c < maxC; c++) {
+                  if (cur <= 0) { cur = colSum[c]; startC = c; } else cur += colSum[c];
+                  const wC = c - startC + 1;
+                  if (wC >= 5 && wC <= 120 && cur > rectBest.sum) rectBest = { sum: cur, c0: startC, c1: c, r0, r1 };
+                }
+              }
+            }
+            if (rectBest.sum <= 0) continue;
+            const cols = rectBest.c1 - rectBest.c0 + 1;
+            const rows = rectBest.r1 - rectBest.r0 + 1;
+            let avgCell = 0, good = 0;
+            for (let r = rectBest.r0; r <= rectBest.r1; r++) {
+              for (let c = rectBest.c0; c <= rectBest.c1; c++) {
+                const v = cellScores[r * maxC + c];
+                avgCell += v;
+                if (v > tau * 0.7) good++;
+              }
+            }
+            const tot = cols * rows;
+            const fill = good / tot;
+            if (fill < 0.65) continue;
+            const area = cols * pitch * (rows * pitch);
+            const totalScore = (avgCell / tot) * fill * Math.pow(area, 0.22);
+            if (totalScore > best.score) {
+              best = { score: totalScore, x0: bestOx + rectBest.c0 * pitch, y0: bestOy + rectBest.r0 * pitch, cols, rows, pitch };
+            }
+          }
+
+          if (best.score <= -1e8) {
+            this.setCapMsg("未自動偵測到棋盤，請切到「✂️ 校準紅框與色樣」手動拖紅框！", "#fbbf24");
+            return;
+          }
+          const prevC = this.cols, prevR = this.rows, prevM = this.mines;
+          this.setRoiPixels(best.x0 * step, best.y0 * step, Math.round(best.pitch * best.cols * step), Math.round(best.pitch * best.rows * step));
+          const refined = this.detectDimsInRoi(true);
+          this.cols = prevC; this.rows = prevR; this.mines = prevM;
+          const msg = this.applyDetectedDims(
+            refined ? refined.cols : best.cols,
+            refined ? refined.rows : best.rows,
+            refined ? refined.pitch : best.pitch * step,
+            "全畫面自動辨識"
+          );
+          this.snapRoiToGrid(true);
+          this.setCapMsg(`✅ ${msg}`, "#4ade80");
+        },
+
+        snapRoiToGrid(silent = false) {
+          const frame = this.grabFrame();
+          if (!frame) return;
+          const p = this.getRoiPixels();
+          const pad = 16;
+          const px0 = Math.max(0, p.x - pad);
+          const py0 = Math.max(0, p.y - pad);
+          const pw = Math.min(frame.vw - px0, p.w + pad * 2);
+          const ph = Math.min(frame.vh - py0, p.h + pad * 2);
+          if (pw < 32 || ph < 32) return;
+          const data = frame.ctx.getImageData(px0, py0, pw, ph).data;
+          const gray = new Uint8Array(pw * ph);
+          for (let i = 0, j = 0; i < gray.length; i++, j += 4) gray[i] = (data[j] * 30 + data[j + 1] * 59 + data[j + 2] * 11) / 100;
+          const gx = new Uint8Array(pw * ph);
+          const gy = new Uint8Array(pw * ph);
+          for (let y = 1; y < ph - 1; y++) {
+            const off = y * pw;
+            for (let x = 1; x < pw - 1; x++) {
+              gx[off + x] = Math.min(60, Math.abs(gray[off + x] - gray[off + x - 1]));
+              gy[off + x] = Math.min(60, Math.abs(gray[off + x] - gray[off + x - pw]));
+            }
+          }
+          let curX = p.x - px0, curY = p.y - py0, curW = p.w, curH = p.h;
+          const scoreX = (rx, rw) => {
+            if (rx < 1 || rx + rw >= pw - 1 || rw < this.cols * 6) return -1e9;
+            const cw = rw / this.cols;
+            const yStep = Math.max(2, Math.floor(curH / 48));
+            let line = 0, mid = 0, lc = 0, mc = 0;
+            for (let k = 0; k <= this.cols; k++) {
+              const lx = Math.round(rx + k * cw);
+              for (let y = Math.max(1, Math.round(curY)); y < Math.min(ph - 1, Math.round(curY + curH)); y += yStep) { line += gx[y * pw + lx]; lc++; }
+            }
+            for (let k = 0; k < this.cols; k++) {
+              const mx = Math.round(rx + (k + 0.5) * cw);
+              for (let y = Math.max(1, Math.round(curY)); y < Math.min(ph - 1, Math.round(curY + curH)); y += yStep) { mid += gx[y * pw + mx]; mc++; }
+            }
+            return line / Math.max(1, lc) - (mid / Math.max(1, mc)) * 0.7;
+          };
+          const scoreY = (ry, rh) => {
+            if (ry < 1 || ry + rh >= ph - 1 || rh < this.rows * 6) return -1e9;
+            const ch = rh / this.rows;
+            const xStep = Math.max(2, Math.floor(curW / 48));
+            let line = 0, mid = 0, lc = 0, mc = 0;
+            for (let k = 0; k <= this.rows; k++) {
+              const ly = Math.round(ry + k * ch);
+              for (let x = Math.max(1, Math.round(curX)); x < Math.min(pw - 1, Math.round(curX + curW)); x += xStep) { line += gy[ly * pw + x]; lc++; }
+            }
+            for (let k = 0; k < this.rows; k++) {
+              const my = Math.round(ry + (k + 0.5) * ch);
+              for (let x = Math.max(1, Math.round(curX)); x < Math.min(pw - 1, Math.round(curX + curW)); x += xStep) { mid += gy[my * pw + x]; mc++; }
+            }
+            return line / Math.max(1, lc) - (mid / Math.max(1, mc)) * 0.7;
+          };
+          for (let round = 0; round < 2; round++) {
+            let bestX = curX, bestSX = scoreX(curX, curW);
+            for (let dx = -10; dx <= 10; dx++) { const sc = scoreX(curX + dx, curW); if (sc > bestSX) { bestSX = sc; bestX = curX + dx; } }
+            curX = bestX;
+            let bestW = curW, bestSW = scoreX(curX, curW);
+            for (let dw = -10; dw <= 10; dw++) { const sc = scoreX(curX, curW + dw); if (sc > bestSW) { bestSW = sc; bestW = curW + dw; } }
+            curW = bestW;
+            let bestY = curY, bestSY = scoreY(curY, curH);
+            for (let dy = -10; dy <= 10; dy++) { const sc = scoreY(curY + dy, curH); if (sc > bestSY) { bestSY = sc; bestY = curY + dy; } }
+            curY = bestY;
+            let bestH = curH, bestSH = scoreY(curY, curH);
+            for (let dh = -10; dh <= 10; dh++) { const sc = scoreY(curY, curH + dh); if (sc > bestSH) { bestSH = sc; bestH = curH + dh; } }
+            curH = bestH;
+          }
+          this.setRoiPixels(px0 + curX, py0 + curY, curW, curH);
+          if (!silent) {
+            this.setCapMsg("已完成 1px 格線精準吸附！", "#4ade80");
+            this.captureAndAnalyze(true);
+          }
+        },
+
+        // =====================================================================
+        // 5. HSV + 3D 斜角 + 自訂色樣學習格內分類器（與 Pro Suite 完全一致）
+        // =====================================================================
+        rgbToHsv(r, g, b) {
+          const rn = r / 255, gn = g / 255, bn = b / 255;
+          const max = Math.max(rn, gn, bn), min = Math.min(rn, gn, bn), d = max - min;
+          let h = 0;
+          if (d > 1e-5) {
+            if (max === rn) h = ((gn - bn) / d) % 6;
+            else if (max === gn) h = (bn - rn) / d + 2;
+            else h = (rn - gn) / d + 4;
+            h *= 60;
+            if (h < 0) h += 360;
+          }
+          return [h, max > 1e-5 ? d / max : 0, max];
+        },
+
+        extractCellFeature(data, width, height, x0, y0, cw, ch) {
+          const px = (x, y) => {
+            const ix = clamp(Math.floor(x), 0, width - 1);
+            const iy = clamp(Math.floor(y), 0, height - 1);
+            const idx = (iy * width + ix) * 4;
+            return [data[idx], data[idx + 1], data[idx + 2]];
+          };
+          const lumOf = (r, g, b) => r * 0.299 + g * 0.587 + b * 0.114;
+          const measureBevel = (e) => {
+            let tl = 0, br = 0;
+            const pts = [0.16, 0.32, 0.5, 0.68];
+            for (const t of pts) {
+              const [r1, g1, b1] = px(x0 + cw * t, y0 + ch * e);
+              const [r2, g2, b2] = px(x0 + cw * e, y0 + ch * t);
+              const [r3, g3, b3] = px(x0 + cw * (1 - t), y0 + ch * (1 - e));
+              const [r4, g4, b4] = px(x0 + cw * (1 - e), y0 + ch * (1 - t));
+              tl += (lumOf(r1, g1, b1) + lumOf(r2, g2, b2)) * 0.5;
+              br += (lumOf(r3, g3, b3) + lumOf(r4, g4, b4)) * 0.5;
+            }
+            return (tl - br) / pts.length;
+          };
+          const bevel = Math.max(measureBevel(0.06), measureBevel(0.11));
+          const bgLums = [[0.22, 0.22], [0.78, 0.22], [0.22, 0.78], [0.78, 0.78]]
+            .map(([fx, fy]) => { const [r, g, b] = px(x0 + cw * fx, y0 + ch * fy); return lumOf(r, g, b); })
+            .sort((a, b) => a - b);
+          const bgLum = (bgLums[1] + bgLums[2]) * 0.5;
+
+          let red = 0, blue = 0, green = 0, dblue = 0, maroon = 0, teal = 0, purple = 0, black = 0, nhigh = 0, nmid = 0;
+          let sumR = 0, sumG = 0, sumB = 0, sumSat = 0, sumLum = 0, sumLum2 = 0, total = 0;
+          const xs = x0 + cw * 0.2, xe = x0 + cw * 0.8, ys = y0 + ch * 0.16, ye = y0 + ch * 0.84;
+          const sx = Math.max(1, (xe - xs) / 9), sy = Math.max(1, (ye - ys) / 9);
+          for (let y = ys; y <= ye; y += sy) {
+            for (let x = xs; x <= xe; x += sx) {
+              const [r, g, b] = px(x, y);
+              const [h, s, v] = this.rgbToHsv(r, g, b);
+              const lum = lumOf(r, g, b);
+              const diff = Math.abs(lum - bgLum);
+              total++; sumR += r; sumG += g; sumB += b; sumSat += s; sumLum += lum; sumLum2 += lum * lum;
+              if ((h < 22 || h > 338) && s > 0.38 && v > 0.66) red++;
+              else if ((h < 24 || h > 336) && s > 0.34 && v >= 0.16 && v <= 0.66) maroon++;
+              else if (h >= 195 && h <= 258 && s > 0.36 && v > 0.66) blue++;
+              else if (h >= 200 && h <= 272 && s > 0.32 && v >= 0.16 && v <= 0.66) dblue++;
+              else if (h >= 273 && h <= 335 && s > 0.3 && v >= 0.16 && v <= 0.72) purple++;
+              else if (h >= 78 && h <= 162 && s > 0.28 && v >= 0.2) green++;
+              else if (h >= 163 && h <= 197 && s > 0.28 && v >= 0.22) teal++;
+              else {
+                if (v < 0.24 && s < 0.38) black++;
+                if (s < 0.28 && diff >= 92) nhigh++;
+                else if (s < 0.22 && diff >= 24 && diff < 92) nmid++;
+              }
+            }
+          }
+          const t = Math.max(1, total);
+          const meanLum = sumLum / t;
+          const lumStd = Math.sqrt(Math.max(0, sumLum2 / t - meanLum * meanLum));
+          return {
+            bevel, bgLum, lumStd,
+            rRed: red / t, rBlue: blue / t, rGreen: green / t, rDarkBlue: dblue / t,
+            rMaroon: maroon / t, rTeal: teal / t, rPurple: purple / t, rBlack: black / t,
+            rNeutralHigh: nhigh / t, rNeutralMid: nmid / t,
+            vec: [
+              bevel / 120, sumR / t / 255, sumG / t / 255, sumB / t / 255, (sumSat / t) * 2, lumStd / 64,
+              (blue / t) * 3, (green / t) * 3, (red / t) * 3, (dblue / t) * 3, (maroon / t) * 3,
+              (teal / t) * 3, (purple / t) * 3, (black / t) * 3, (nhigh / t) * 3, (nmid / t) * 2.5
+            ]
+          };
+        },
+
+        classifyTile(data, width, height, x0, y0, cw, ch) {
+          const f = this.extractCellFeature(data, width, height, x0, y0, cw, ch);
+          const pKeys = Object.keys(this.colorProfiles || {});
+          if (pKeys.length > 0) {
+            let bestLbl = null, bestDist = Infinity;
+            for (const lbl of pKeys) {
+              const pv = this.colorProfiles[lbl];
+              if (!Array.isArray(pv) || pv.length !== f.vec.length) continue;
+              let d2 = 0;
+              for (let i = 0; i < pv.length; i++) { const d = f.vec[i] - pv[i]; d2 += d * d; }
+              const dist = Math.sqrt(d2);
+              if (dist < bestDist) { bestDist = dist; bestLbl = lbl; }
+            }
+            if (bestLbl !== null && bestDist < 0.38) return bestLbl === "H" || bestLbl === "F" ? bestLbl : Number(bestLbl);
+          }
+          if (f.bevel > 18) return f.rRed > 0.035 && (f.rBlack > 0.012 || f.rRed > 0.065) ? "F" : "H";
+          if (f.rRed > 0.035 && f.rBlack > 0.025) return "F";
+          const cands = [
+            { n: 1, s: f.rBlue }, { n: 2, s: f.rGreen }, { n: 3, s: f.rRed },
+            { n: 4, s: f.rDarkBlue }, { n: 5, s: f.rMaroon }, { n: 6, s: f.rTeal }, { n: 7, s: f.rPurple }
+          ];
+          cands.sort((a, b) => b.s - a.s);
+          if (cands[0].s > 0.04) return cands[0].n;
+          if (f.rNeutralHigh > 0.055 || (f.rBlack > 0.06 && f.bgLum > 110)) return 7;
+          if (f.rNeutralMid > 0.075 && f.lumStd > 10) return 8;
+          return 0;
+        },
+
+        learnCell(r, c, label) {
+          const frame = this.grabFrame();
+          if (!frame) return;
+          const p = this.getRoiPixels();
+          const cw = p.w / this.cols, ch = p.h / this.rows;
+          const img = frame.ctx.getImageData(p.x, p.y, p.w, p.h);
+          const f = this.extractCellFeature(img.data, p.w, p.h, c * cw, r * ch, cw, ch);
+          const k = String(label);
+          const prev = this.colorProfiles[k];
+          this.colorProfiles[k] = Array.isArray(prev) && prev.length === f.vec.length
+            ? prev.map((v, i) => v * 0.55 + f.vec[i] * 0.45)
+            : f.vec;
+          saveJson(STORAGE_PROFILES, this.colorProfiles);
+          this.setCapMsg(`已學習 (${c},${r}) = ${k}（共 ${Object.keys(this.colorProfiles).length} 種色樣）`, "#4ade80");
+          this.captureAndAnalyze(true);
+        },
+
+        computeLocalAnomalies(grid) {
+          const out = [];
+          const rows = grid.length, cols = grid[0].length;
+          for (let r = 0; r < rows; r++) {
+            for (let c = 0; c < cols; c++) {
+              const v = grid[r][c];
+              if (typeof v !== "number") continue;
+              let flags = 0, hidden = 0;
+              for (let dr = -1; dr <= 1; dr++) {
+                for (let dc = -1; dc <= 1; dc++) {
+                  if (!dr && !dc) continue;
+                  const nr = r + dr, nc = c + dc;
+                  if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+                  if (grid[nr][nc] === "F") flags++;
+                  else if (grid[nr][nc] === "H") hidden++;
+                }
+              }
+              if (flags > v || flags + hidden < v) out.push(`${r},${c}`);
+            }
+          }
+          return out;
+        },
+
+        // =====================================================================
+        // 6. 高精度 2 步前瞻求解 + 2,500 局校準勝率 + Early 50/50 偵測
+        // =====================================================================
+        CALIBRATED_WR_WEIGHTS: [3.69369, 0.27633, -1.67971, -5.46275, 0.53872, -0.62261, 0.02483, 0.07769, 0.15684, -0.3206, 1.23507],
+
+        bigIntLog10(bi) {
+          if (!bi || bi <= 0n) return 0;
+          const s = bi.toString();
+          if (s.length <= 15) return Math.log10(Number(s));
+          return s.length - 1 + Math.log10(Number(s.slice(0, 12)) / 1e11);
+        },
+
+        estimateCalibratedWinRate(f) {
+          const remSafe = Math.max(0, f.remSafe || 0);
+          const covered = Math.max(1, f.covered || 1);
+          const minesRem = Math.max(0, f.minesRem || 0);
+          if (minesRem <= 0 || covered <= minesRem) return 1.0;
+          const remDensity = clamp(minesRem / covered, 0.001, 0.999);
+          const bestSafe = clamp(f.bestSafe || 0.5, 0.05, 1.0);
+          const secSafe = clamp(f.secSafe || bestSafe, 0.05, bestSafe);
+          const has5050 = f.has5050 ? 1 : 0;
+          const cap = clamp(secSafe * (has5050 && bestSafe > 0.99 ? 0.5 : 1.0), 0.05, 1.0);
+          if (remSafe > 460 || remDensity > 0.28) {
+            const refD = clamp(remDensity, 0.08, 0.45);
+            const unitWR = clamp(0.985 - Math.pow(refD / 0.20625, 2.3) * 0.43, 0.03, 0.99);
+            return clamp(cap * Math.pow(unitWR, Math.pow(Math.max(0.1, remSafe / 381), 0.85)), 0.001, 0.999);
+          }
+          const x = [
+            1.0,
+            remSafe * Math.pow(remDensity, 2.6),
+            Math.sqrt(remSafe) * remDensity,
+            remDensity,
+            Math.log1p(Math.max(0, this.bigIntLog10(f.totalSols))),
+            (f.frontierCount || 0) / covered,
+            Math.log1p(Math.max(0, f.deadCount || 0)),
+            f.isGuess ? 1.0 : 0.0,
+            has5050,
+            Math.max(0, bestSafe - secSafe),
+            remSafe <= 15 ? (15 - remSafe) / 15 : 0
+          ];
+          let z = 0;
+          for (let i = 0; i < this.CALIBRATED_WR_WEIGHTS.length; i++) z += this.CALIBRATED_WR_WEIGHTS[i] * x[i];
+          const q = z > 30 ? 1 : z < -30 ? 0 : 1 / (1 + Math.exp(-z));
+          return clamp(cap * q, 0.005, 0.999);
+        },
+
+        estimateBaseWinRate(density, isModern) {
+          const d = clamp(density, 0.05, 0.35);
+          return isModern
+            ? clamp(0.99 - Math.pow(d / 0.20625, 2.2) * 0.433, 0.08, 0.995)
+            : clamp(0.97 - Math.pow(d / 0.20625, 2.0) * 0.555, 0.05, 0.985);
+        },
+
+        calcClassicZeroProb(totalCells, mines, adjCount) {
+          const pool = totalCells - 1;
+          if (mines <= 0) return 1;
+          if (pool - adjCount < mines) return 0;
+          let p = 1;
+          for (let i = 0; i < adjCount; i++) p *= (pool - mines - i) / Math.max(1, pool - i);
+          return clamp(p, 0, 1);
+        },
+
+        detectUnavoidable5050(pe, deadSet, ltr) {
+          const pickBest = (list) => {
+            const clean = [], seen = new Set();
+            for (const t of list || []) {
+              if (!t || seen.has(t.index)) continue;
+              const p = pe.getProbability(t);
+              if (p > 0 && p < 1) { seen.add(t.index); clean.push({ tile: t, prob: p, dead: deadSet.has(t.index) }); }
+            }
+            if (!clean.length) return null;
+            clean.sort((a, b) => (a.dead !== b.dead ? (a.dead ? 1 : -1) : b.prob - a.prob));
+            return {
+              primary: { x: clean[0].tile.x, y: clean[0].tile.y, index: clean[0].tile.index, prob: clean[0].prob },
+              tiles: clean.map((c) => ({ x: c.tile.x, y: c.tile.y, index: c.tile.index, prob: c.prob })),
+              prob: clean[0].prob,
+              allDead: clean.every((c) => c.dead)
+            };
+          };
+          if (pe.isolatedEdgeBruteForce && pe.isolatedEdgeBruteForce.iterator && Array.isArray(pe.isolatedEdgeBruteForce.iterator.tiles)) {
+            const p = pickBest(pe.isolatedEdgeBruteForce.iterator.tiles);
+            if (p) { p.kind = p.allDead && Math.abs(p.prob - 0.5) < 0.02 ? "孤立必然50/50" : "孤立必猜區域"; return p; }
+          }
+          if (typeof pe.checkForUnavoidable5050OrPseudo === "function") {
+            try {
+              const u = pe.checkForUnavoidable5050OrPseudo();
+              const p = pickBest(Array.isArray(u) ? u : u ? [u] : []);
+              if (p) { p.kind = p.prob > 0.501 ? "必然偽50/50" : "必然50/50"; return p; }
+            } catch (_) {}
+          }
+          if (ltr && Array.isArray(ltr.pseudos) && ltr.pseudos.length) {
+            const p = pickBest(ltr.pseudos);
+            if (p) { p.kind = p.prob > 0.501 ? "必然偽50/50" : "必然50/50"; return p; }
+          }
+          return null;
+        },
+
+        analyzeBoard(b) {
+          const W = b.width, H = b.height, M = b.num_bombs, N = W * H;
+          const revealedCount = b.tiles.reduce((acc, t) => acc + (!t.isCovered() ? 1 : 0), 0);
+
+          // 第 0 步開局
+          if (revealedCount === 0) {
+            const isModern = this.openingZero;
+            const density = N > 0 ? M / N : 0.2;
+            const baseWR = this.estimateBaseWinRate(density, isModern);
+            let totalSols = null;
+            try { if (typeof combination === "function") totalSols = combination(M, N); } catch (_) {}
+            const specs = [
+              { x: Math.min(3, Math.floor((W - 1) / 2)), y: Math.min(3, Math.floor((H - 1) / 2)), tag: "黃金點", wr: 1.0, ef: 0.96, sp: 0.94, rev: 32.4 },
+              { x: Math.min(2, Math.floor((W - 1) / 2)), y: Math.min(2, Math.floor((H - 1) / 2)), tag: "內縮2", wr: 0.975, ef: 1.0, sp: 0.91, rev: 29.4 },
+              { x: 0, y: 0, tag: "左上角", wr: 0.995, ef: 0.89, sp: 0.82, rev: 14.3 },
+              { x: W - 1, y: 0, tag: "右上角", wr: 0.994, ef: 0.888, sp: 0.818, rev: 14.3 },
+              { x: 0, y: H - 1, tag: "左下角", wr: 0.993, ef: 0.886, sp: 0.816, rev: 14.3 },
+              { x: W - 1, y: H - 1, tag: "右下角", wr: 0.992, ef: 0.884, sp: 0.814, rev: 14.3 },
+              { x: Math.max(0, W - 4), y: Math.min(3, Math.floor((H - 1) / 2)), tag: "右黃金點", wr: 0.998, ef: 0.958, sp: 0.938, rev: 32.4 },
+              { x: Math.min(3, Math.floor((W - 1) / 2)), y: Math.max(0, H - 4), tag: "下黃金點", wr: 0.997, ef: 0.956, sp: 0.936, rev: 32.4 },
+              { x: Math.floor(W / 2), y: Math.floor(H / 2), tag: "正中央", wr: 0.915, ef: 0.955, sp: 1.0, rev: 39.3 },
+              { x: Math.round((W - 1) / 4), y: Math.round((H - 1) / 4), tag: "象限點", wr: 0.85, ef: 0.985, sp: 0.96, rev: 40.5 }
+            ];
+            const seen = new Set(), items = [];
+            const scale = Math.min(1, N / 480);
+            for (const sp of specs) {
+              const x = clamp(sp.x, 0, W - 1), y = clamp(sp.y, 0, H - 1), k = `${x},${y}`;
+              if (seen.has(k)) continue;
+              seen.add(k);
+              const isC = (x === 0 || x === W - 1) && (y === 0 || y === H - 1);
+              const isE = !isC && (x === 0 || x === W - 1 || y === 0 || y === H - 1);
+              const adj = isC ? 3 : isE ? 5 : 8;
+              const cz = this.calcClassicZeroProb(N, M, adj);
+              let score = 0, desc = "";
+              if (isModern) {
+                const rev = (sp.rev * scale).toFixed(0);
+                const ew = clamp(baseWR * sp.wr, 0.05, 0.995);
+                if (this.mode === "efficiency") { score = sp.ef * 100; desc = `必開0(~${rev}格) | 預估效${(114.5 + (sp.ef - 0.88) * 25).toFixed(1)}%`; }
+                else if (this.mode === "speed") { score = sp.sp * 100; desc = `首開~${rev}格 | 回合最少`; }
+                else { score = sp.wr * 100; desc = `必開0(~${rev}格) | 估勝${(ew * 100).toFixed(1)}%`; }
+              } else {
+                const cb = isC ? 1 : isE ? 0.96 : 0.92;
+                const ew = clamp(baseWR * cb * (0.94 + cz * 0.14), 0.05, 0.985);
+                if (this.mode === "efficiency") { score = cz * 75 + sp.ef * 25; desc = `開0率${(cz * 100).toFixed(1)}% | 鄰格${adj}`; }
+                else if (this.mode === "speed") { score = cz * 90 + sp.rev * 0.5; desc = `開0率${(cz * 100).toFixed(1)}% | 快速展開`; }
+                else { score = cz * 100 + (isC ? 12 : isE ? 4 : 0); desc = `開0率${(cz * 100).toFixed(1)}% | 估勝${(ew * 100).toFixed(1)}%`; }
+              }
+              items.push({ action: "open", actionText: "開局", x, y, tag: sp.tag, safety1: 1, score, step2Desc: desc });
+            }
+            items.sort((a, b2) => b2.score - a.score);
+            return {
+              valid: true, isOpening: true, width: W, height: H, mines: M, bombsLeft: b.bombs_left, safeCount: 0,
+              winRateText: `~${(baseWR * 100).toFixed(1)}%`, solutionsText: fmtBigSci(totalSols),
+              statusText: isModern ? "開局第1步 (Modern)" : "開局第1步 (Classic)",
+              forced5050: null, tileProbs: null, boardSnapshot: b,
+              top10: items.slice(0, 10).map((it, i) => ({ ...it, rank: i + 1 }))
+            };
+          }
+
+          const origLog = console.log;
+          try {
+            console.log = () => {};
+            const badTile = b.resetForAnalysis(true, true);
+            if (badTile) {
+              return { valid: false, width: W, height: H, mines: M, bombsLeft: b.bombs_left, safeCount: 0, winRateText: "--", solutionsText: "0 (矛盾)", statusText: `格 ${badTile.asText()} 矛盾`, top10: [], tileProbs: null, boardSnapshot: b };
+            }
+            const pe = solver.runProbabilityEngine(b, [], true);
+            if (!pe || pe.finalSolutionsCount === 0n) {
+              return { valid: false, width: W, height: H, mines: M, bombsLeft: b.bombs_left, safeCount: 0, winRateText: "--", solutionsText: "0 (無解)", statusText: "盤面無合法解（請檢視紅框或雷數）", top10: [], tileProbs: null, boardSnapshot: b };
+            }
+            for (const mt of pe.minesFound || []) mt.setFoundBomb();
+
+            const totalSols = pe.finalSolutionsCount;
+            const tileProbs = new Float32Array(b.tiles.length);
+            tileProbs.fill(-1);
+            const safeFront = [], safeInt = [], guesses = [];
+            const deadSet = new Set((pe.deadTiles || []).map((t) => t.index));
+            let covered = 0, minesRem = b.num_bombs;
+
+            for (const t of b.tiles) {
+              if (t.isSolverFoundBomb()) { tileProbs[t.index] = 0; minesRem--; continue; }
+              if (!t.isCovered()) continue;
+              covered++;
+              const p = pe.getProbability(t);
+              tileProbs[t.index] = p;
+              if (p === 1) (t.isOnEdge() ? safeFront : safeInt).push(t);
+              else if (p > 0 && t.isOnEdge()) guesses.push({ tile: t, p });
+            }
+            if (pe.offEdgeProbability > 0 && pe.offEdgeProbability < 1) {
+              let offCnt = 0;
+              for (const t of b.tiles) {
+                if (!t.isCovered() || t.isSolverFoundBomb() || t.isOnEdge()) continue;
+                if (b.adjacentCoveredCount(t) <= 3 || offCnt < 3) {
+                  guesses.push({ tile: t, p: pe.offEdgeProbability });
+                  if (++offCnt >= 4) break;
+                }
+              }
+            }
+
+            const allSafe = safeFront.length + safeInt.length;
+            const isGuess = allSafe === 0;
+            const evalStart = performance.now();
+            const ranked = [];
+
+            // 效率 / 最快模式：評估雙鍵 Chord（附完整待插旗紅框座標 + 虛線箭頭 + 綠框開格清單）
+            if (this.mode === "efficiency" || this.mode === "speed") {
+              for (const w of b.tiles) {
+                if (w.isCovered() || w.isSolverFoundBomb() || w.getValue() <= 0) continue;
+                if (w.getValue() !== b.adjacentFoundMineCount(w)) continue;
+                const safeToOpen = [], flagTargets = [];
+                for (const at of b.getAdjacent(w)) {
+                  if (!at.isFlagged() && at.isCovered() && at.isSolverFoundBomb()) flagTargets.push({ x: at.x, y: at.y });
+                  if (at.isCovered() && !at.isSolverFoundBomb()) safeToOpen.push(at);
+                }
+                if (!safeToOpen.length) continue;
+                const fn = flagTargets.length;
+                const net1 = safeToOpen.length - (fn + 1);
+                if (net1 < 0) continue;
+                let combo2 = 0;
+                if (performance.now() - evalStart < 75) {
+                  for (let k = 0; k < Math.min(safeToOpen.length, 3); k++) {
+                    const st = safeToOpen[k];
+                    const sm = b.adjacentFoundMineCount(st), sc = b.adjacentCoveredCount(st);
+                    if (sc <= 0) continue;
+                    st.setValue(sm);
+                    const c2 = solver.countSolutions(b);
+                    st.setCovered(true);
+                    if (c2 && c2.finalSolutionsCount > 0n) {
+                      combo2 += divideBigInt(c2.finalSolutionsCount, totalSols, 5) * (sm === 0 ? 2.2 : Math.max(0, sc - 1)) * 0.7;
+                    }
+                  }
+                }
+                const fStr = flagTargets.map((ft) => `(${ft.x},${ft.y})`).join("");
+                ranked.push({
+                  action: "chord",
+                  actionText: fn > 0 ? `插${fn}旗+雙鍵` : "直接雙鍵",
+                  x: w.x, y: w.y,
+                  flagTargets,
+                  openTargets: safeToOpen.map((st) => ({ x: st.x, y: st.y })),
+                  safety1: 1, safety2: 1,
+                  score: this.mode === "speed" ? 1000 + safeToOpen.length * 40 - fn * 28 + combo2 * 35 : 1000 + (net1 + combo2) * 100,
+                  step2Desc: `${fn > 0 ? `先插旗${fStr}➔` : "免插旗➔"}開${safeToOpen.length}格(省+${net1}${combo2 > 0.1 ? `/連+${combo2.toFixed(1)}` : ""})`
+                });
+              }
+            }
+
+            let ltr = null;
+            if (isGuess && typeof LongTermRiskHelper === "function" && minesRem > 0) {
+              try { ltr = new LongTermRiskHelper(b, pe, minesRem, { verbose: false }); ltr.findInfluence(); } catch (_) { ltr = null; }
+            }
+            const forced5050 = this.detectUnavoidable5050(pe, deadSet, ltr);
+            const unavSet = new Set((forced5050 ? forced5050.tiles : []).map((ft) => ft.index));
+
+            const cands = [], picked = new Set();
+            const pushC = (t, p) => { if (t && !picked.has(t.index)) { picked.add(t.index); cands.push({ tile: t, p }); } };
+            if (isGuess) {
+              if (typeof pe.getBestCandidates === "function") {
+                for (const act of pe.getBestCandidates(0.1, 0.2) || []) {
+                  const dt = b.getTileXY(act.x, act.y);
+                  if (dt) pushC(dt, pe.getProbability(dt));
+                }
+              }
+              if (ltr) {
+                try { for (const lt of ltr.getInfluencedTiles(pe.bestProbability - 0.1) || []) pushC(lt, pe.getProbability(lt)); } catch (_) {}
+              }
+              guesses.sort((a, b2) => b2.p - a.p);
+              for (const g of guesses) { if (cands.length >= 16) break; pushC(g.tile, g.p); }
+              cands.sort((a, b2) => b2.p - a.p);
+            } else {
+              for (const t of safeFront.slice(0, 12)) pushC(t, 1);
+              for (const t of safeInt.slice(0, Math.max(0, 12 - safeFront.length))) pushC(t, 1);
+              guesses.sort((a, b2) => b2.p - a.p);
+              for (const g of guesses.slice(0, cands.length >= 10 ? 2 : 10)) pushC(g.tile, g.p);
+            }
+
+            const baseCounter = solver.countSolutions(b);
+            const baseClears = baseCounter ? baseCounter.clearCount : allSafe;
+            const budgetMs = isGuess ? 240 : 160;
+            const offSafety = Math.max(0.45, pe.offEdgeProbability || 0.75);
+
+            for (let ci = 0; ci < cands.length; ci++) {
+              const { tile: t, p: safety1 } = cands[ci];
+              const adjMines = b.adjacentFoundMineCount(t);
+              const adjFlags = b.adjacentFlagsPlaced(t);
+              const adjCov = b.adjacentCoveredCount(t);
+              const isDead = deadSet.has(t.index);
+              let progressProb = 0, expNext = 0, zeroProb = 0, chordProb = 0, validV = 0;
+              let exactSec = -1, blended = -1, fiftyInfl = 1, dominatingTile = null, commonClears = null;
+
+              const okTime = performance.now() - evalStart < budgetMs;
+              if (isGuess && okTime && ci < 14) {
+                const safePe = solver.runProbabilityEngine(b, [t], false);
+                let dominated = false, linked = 0;
+                for (const box of (safePe && safePe.emptyBoxes) || []) {
+                  if (box.contains(t)) continue;
+                  if (box.tiles.length > 1) {
+                    if (box.tiles.some((bt) => pe.getProbability(bt) !== 1)) { dominated = true; break; }
+                  } else if (!deadSet.has(box.tiles[0].index)) linked++;
+                }
+                if (dominated) {
+                  exactSec = safety1; blended = safety1; progressProb = safety1; validV = 2;
+                  commonClears = safePe ? safePe.localClears || [] : [];
+                } else {
+                  const tBox = typeof pe.getBox === "function" ? pe.getBox(t) : null;
+                  const sTally = tBox == null ? totalSols - pe.offEdgeMineTally : totalSols - tBox.mineTally;
+                  let inflT = 0n;
+                  if (ltr) { try { inflT = ltr.findTileInfluence(t) || 0n; } catch (_) {} }
+                  fiftyInfl = 1 + (sTally > 0n ? divideBigInt(inflT, sTally, 6) * 0.9 : 0);
+                  let secSum = 0, blSum = 0, pSols = 0n, singleS = null, sameS = true;
+                  for (let v = adjMines; v <= adjMines + adjCov; v++) {
+                    t.setValue(v);
+                    const w = solver.runProbabilityEngine(b, null, false);
+                    t.setCovered(true);
+                    if (!w || w.finalSolutionsCount <= 0n) continue;
+                    validV++;
+                    const pv = divideBigInt(w.finalSolutionsCount, totalSols, 6);
+                    if (v === 0) zeroProb = pv;
+                    if (v === adjMines) chordProb = pv;
+                    if (commonClears === null) commonClears = (w.localClears || []).slice();
+                    else if (commonClears.length && w.localClears) {
+                      const ns = new Set(w.localClears.map((ct) => ct.index));
+                      commonClears = commonClears.filter((ct) => ns.has(ct.index));
+                    }
+                    secSum += pv * w.bestLivingSafety;
+                    blSum += pv * w.blendedSafety * fiftyInfl;
+                    if (w.singleSafestTile == null) sameS = false;
+                    else if (singleS == null) singleS = w.singleSafestTile;
+                    else if (!singleS.isEqual(w.singleSafestTile)) sameS = false;
+                    if ((w.livingClearTile || 0) > 0) {
+                      expNext += pv * w.livingClearTile;
+                      if (w.livingClearTile > linked) pSols += w.finalSolutionsCount;
+                    }
+                  }
+                  exactSec = secSum; blended = blSum;
+                  progressProb = divideBigInt(pSols, totalSols, 6);
+                  if (sameS && singleS && pe.getProbability(singleS) > safety1) dominatingTile = singleS;
+                }
+              } else if (okTime && ci < 14) {
+                for (let v = adjMines; v <= adjMines + adjCov; v++) {
+                  t.setValue(v);
+                  const w = solver.countSolutions(b);
+                  t.setCovered(true);
+                  if (!w || w.finalSolutionsCount <= 0n) continue;
+                  validV++;
+                  const pv = divideBigInt(w.finalSolutionsCount, totalSols, 6);
+                  if (v === 0) zeroProb = pv;
+                  if (v === adjMines) chordProb = pv;
+                  const dc = Math.max(0, w.clearCount - (safety1 === 1 ? Math.max(0, baseClears - 1) : baseClears));
+                  if (dc > 0 || v === 0) { progressProb += pv; expNext += pv * (dc + (v === 0 ? Math.max(1, adjCov) : 0)); }
+                }
+              } else {
+                validV = 2; progressProb = safety1 === 1 ? 0.5 : safety1 * 0.4;
+              }
+
+              const effDead = isDead || validV === 1;
+              const safety2 = exactSec >= 0 ? exactSec : safety1 === 1 ? 1 : safety1 * (clamp(progressProb / Math.max(0.0001, safety1), 0, 1) + (1 - clamp(progressProb / Math.max(0.0001, safety1), 0, 1)) * offSafety);
+              const chordRew2 = adjCov - (adjMines - adjFlags) - (adjMines > 0 ? 1 : 0);
+              let score = 0, step2Desc = "";
+              if (this.mode === "efficiency") {
+                const eg = zeroProb * 2.5 + (chordRew2 > 0 ? chordProb * chordRew2 : 0) + expNext * 0.1;
+                if (safety1 === 1) {
+                  score = 1000 + eg * 100;
+                  step2Desc = zeroProb > 0.05 ? `開0率${(zeroProb * 100).toFixed(0)}% | 下步+${expNext.toFixed(1)}格` : chordRew2 > 0 && chordProb > 0.05 ? `下步Chord率${(chordProb * 100).toFixed(0)}% (+${chordRew2})` : `安全 | 下步+${expNext.toFixed(1)}格`;
+                } else {
+                  score = (blended >= 0 ? blended : safety2) * 580 + eg * 65 - (effDead ? 160 : 0);
+                  step2Desc = `${effDead ? "死格 | " : ""}2步${(safety2 * 100).toFixed(1)}% | 開0 ${(zeroProb * 100).toFixed(0)}%`;
+                }
+              } else if (this.mode === "speed") {
+                const ex = zeroProb * 5 + expNext * 1.4;
+                if (safety1 === 1) { score = 1000 + ex * 30 + progressProb * 20; step2Desc = `快速展開+${expNext.toFixed(1)}格`; }
+                else { score = (blended >= 0 ? blended : safety2) * 560 + ex * 40 - (effDead ? 160 : 0); step2Desc = `2步${(safety2 * 100).toFixed(1)}% | 開0 ${(zeroProb * 100).toFixed(0)}%`; }
+              } else {
+                if (safety1 === 1) {
+                  score = 1000 + expNext * 18 + zeroProb * 35;
+                  step2Desc = `下步進度${(progressProb * 100).toFixed(0)}% (+${expNext.toFixed(1)}格)`;
+                } else {
+                  score = (effDead ? -500 : 0) + (blended >= 0 ? blended : safety2) * (1 + progressProb * 0.001) * 100 + expNext * 0.0001;
+                  const ip = Math.round((fiftyInfl - 1) * 100);
+                  step2Desc = `${effDead ? "死格 | " : ""}2步存活${(safety2 * 100).toFixed(2)}% | 進展${(progressProb * 100).toFixed(1)}%${unavSet.has(t.index) ? " | 必然50/50" : ip >= 1 ? ` | 拆50/50+${ip}%` : ""}`;
+                }
+              }
+              ranked.push({
+                action: "clear",
+                actionText: safety1 === 1 ? "安全左鍵" : unavSet.has(t.index) ? "拆50/50" : "猜測左鍵",
+                x: t.x, y: t.y, tileIndex: t.index,
+                safety1, safety2, score, step2Desc, dead: effDead, dominatingTile, commonClears: commonClears || []
+              });
+            }
+
+            ranked.sort((a, b2) => b2.score - a.score);
+            if (isGuess && this.mode === "winrate" && ranked.length > 1 && !unavSet.size) {
+              const t0 = ranked[0];
+              for (let i = 1; i < ranked.length; i++) {
+                if (ranked[i].safety1 - t0.safety1 > 0.001 && t0.commonClears.some((ct) => ct.x === ranked[i].x && ct.y === ranked[i].y)) {
+                  const tmp = ranked[i]; ranked[i] = t0; ranked[0] = tmp; break;
+                }
+              }
+              if (ranked[0].dominatingTile) {
+                const di = ranked.findIndex((it) => it.x === ranked[0].dominatingTile.x && it.y === ranked[0].dominatingTile.y);
+                if (di > 0) { const [dm] = ranked.splice(di, 1); ranked.unshift(dm); }
+              }
+            }
+
+            const stratTop = ranked[0] || null;
+            if (forced5050 && forced5050.primary && this.early5050) {
+              const p50 = forced5050.primary;
+              const ei = ranked.findIndex((it) => it.action !== "chord" && it.x === p50.x && it.y === p50.y);
+              if (ei >= 0) ranked.splice(ei, 1);
+              ranked.unshift({
+                action: "clear", actionText: "⚡ 先猜省時", x: p50.x, y: p50.y,
+                safety1: forced5050.prob, safety2: forced5050.prob, score: 9999, isForced5050: true,
+                step2Desc: `${forced5050.kind} ${forced5050.tiles.slice(0, 3).map((ft) => `(${ft.x},${ft.y})`).join("/")} | 早賭省時`
+              });
+            }
+
+            const totalSafeAll = Math.max(1, W * H - M);
+            const remSafe = Math.max(0, totalSafeAll - revealedCount);
+            let winRateText = "100.0%";
+            if (minesRem > 0 && covered > minesRem) {
+              const wr = this.estimateCalibratedWinRate({
+                remSafe, covered, minesRem, totalSols,
+                frontierCount: pe.witnessed ? pe.witnessed.length : 0,
+                deadCount: deadSet.size, isGuess,
+                has5050: Boolean(forced5050),
+                bestSafe: isGuess ? (stratTop ? stratTop.safety1 : 0.5) : 1,
+                secSafe: isGuess ? (stratTop && stratTop.safety2 > 0 ? stratTop.safety2 : 0.5) : 1
+              });
+              const fwr = forced5050 && isGuess ? clamp(wr * forced5050.prob, 0.005, 0.999) : wr;
+              winRateText = `~${(fwr * 100).toFixed(1)}%`;
+            }
+
+            return {
+              valid: true, isOpening: false, width: W, height: H, mines: M, bombsLeft: b.bombs_left, safeCount: allSafe,
+              winRateText, solutionsText: fmtBigSci(totalSols),
+              statusText: forced5050 ? `⚡ ${forced5050.kind}` : allSafe > 0 ? `安全 ${allSafe} 格` : `需猜測 (${((stratTop?.safety1 || 0) * 100).toFixed(1)}%)`,
+              forced5050, tileProbs, boardSnapshot: b,
+              top10: ranked.slice(0, 10).map((it, i) => ({ ...it, rank: i + 1 }))
+            };
+          } finally {
+            console.log = origLog;
+          }
+        },
+
+        captureAndAnalyze(force = false) {
+          if (!this.engineReady) return;
+          const t0 = performance.now();
+          const frame = this.grabFrame();
+          if (!frame) return;
+          const p = this.getRoiPixels();
+          const cw = p.w / this.cols, ch = p.h / this.rows;
+          const img = frame.ctx.getImageData(p.x, p.y, p.w, p.h);
+          const grid = [];
+          for (let r = 0; r < this.rows; r++) {
+            const row = [];
+            for (let c = 0; c < this.cols; c++) {
+              row.push(this.classifyTile(img.data, p.w, p.h, c * cw, r * ch, cw, ch));
+            }
+            grid.push(row);
+          }
+          this.lastGrid = grid;
+          const anoms = this.computeLocalAnomalies(grid);
+          this.lastAnomalies = new Set(anoms);
+
+          const sig = `${this.mode}|${this.openingZero}|${this.early5050}|${this.mines}|` + grid.map((r) => r.join("")).join("|");
+          if (!force && sig === this.lastSig) {
+            this.renderMainCanvas();
+            this.renderPipFrame();
+            return;
+          }
+          this.lastSig = sig;
+
+          const b = new Board(0, this.cols, this.rows, this.mines, "", this.openingZero ? "zero" : "safe");
+          let flags = 0;
+          for (let r = 0; r < this.rows; r++) {
+            for (let c = 0; c < this.cols; c++) {
+              const tile = b.getTileXY(c, r);
+              const val = this.tolerant && this.lastAnomalies.has(`${r},${c}`) ? "H" : grid[r][c];
+              if (val === "F") {
+                flags++;
+                tile.setCovered(true);
+                if (!tile.isFlagged()) tile.toggleFlag();
+              } else if (val === "H") {
+                tile.setCovered(true);
+              } else {
+                tile.setCovered(false);
+                tile.setValue(Number(val) || 0);
+              }
+            }
+          }
+          b.num_bombs = this.mines;
+          b.bombs_left = this.mines - flags;
+
+          const res = this.analyzeBoard(b);
+          const ms = Math.round(performance.now() - t0);
+          res.elapsedMs = ms;
+          res.anomalies = anoms.length;
+          this.lastResult = res;
+
+          this.renderSidebar(res);
+          this.renderMainCanvas();
+          this.renderPipFrame();
+        },
+
+        // =====================================================================
+        // 7. 實景 AR 投影渲染器（同時驅動主舞台與永遠置頂懸浮小窗 PiP！）
+        // =====================================================================
+        drawBoardView(canvas, opts = {}) {
+          const isPip = Boolean(opts.isPip);
+          const mode = isPip ? (this.viewMode === "calib" ? "ar" : this.viewMode) : this.viewMode;
+          const src = this.getMediaSource();
+          const ctx = canvas.getContext("2d");
+
+          // (A) 校準紅框模式（僅在主舞台顯示）
+          if (mode === "calib") {
+            const wrap = $("ar-canvas-wrap");
+            const maxW = Math.max(360, (wrap ? wrap.clientWidth : 900) - 24);
+            const maxH = Math.max(260, (wrap ? wrap.clientHeight : 520) - 24);
+            const vw = src ? src.w : 900;
+            const vh = src ? src.h : 520;
+            const scale = Math.min(maxW / vw, maxH / vh);
+            const cssW = Math.round(vw * scale);
+            const cssH = Math.round(vh * scale);
+            const dpr = Math.min(2, window.devicePixelRatio || 1);
+            if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+              canvas.width = Math.round(cssW * dpr);
+              canvas.height = Math.round(cssH * dpr);
+            }
+            canvas.style.width = `${cssW}px`;
+            canvas.style.height = `${cssH}px`;
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            ctx.fillStyle = "#030712";
+            ctx.fillRect(0, 0, cssW, cssH);
+            if (!src) {
+              ctx.fillStyle = "#64748b";
+              ctx.font = "600 15px sans-serif";
+              ctx.textAlign = "center";
+              ctx.fillText("請先點擊上方「📡 開始分享螢幕」或「🎮 載入內建模擬踩地雷」", cssW / 2, cssH / 2);
+              return;
+            }
+            ctx.drawImage(src.el, 0, 0, cssW, cssH);
+            const rx = this.roi.x * cssW, ry = this.roi.y * cssH, rw = this.roi.w * cssW, rh = this.roi.h * cssH;
+            ctx.strokeStyle = "rgba(56, 189, 248, 0.72)";
+            ctx.lineWidth = 1;
+            for (let r = 1; r < this.rows; r++) {
+              const y = ry + (rh * r) / this.rows;
+              ctx.beginPath(); ctx.moveTo(rx, y); ctx.lineTo(rx + rw, y); ctx.stroke();
+            }
+            for (let c = 1; c < this.cols; c++) {
+              const x = rx + (rw * c) / this.cols;
+              ctx.beginPath(); ctx.moveTo(x, ry); ctx.lineTo(x, ry + rh); ctx.stroke();
+            }
+            if (this.showCalibLabels && this.lastGrid && this.lastGrid.length === this.rows && this.lastGrid[0].length === this.cols) {
+              const cw = rw / this.cols, ch = rh / this.rows;
+              ctx.font = `700 ${Math.max(8, Math.min(14, Math.floor(Math.min(cw, ch) * 0.52)))}px ui-monospace, monospace`;
+              ctx.textAlign = "center";
+              ctx.textBaseline = "middle";
+              for (let r = 0; r < this.rows; r++) {
+                for (let c = 0; c < this.cols; c++) {
+                  const v = this.lastGrid[r][c];
+                  const cx = rx + c * cw, cy = ry + r * ch;
+                  if (this.lastAnomalies.has(`${r},${c}`)) {
+                    ctx.fillStyle = "rgba(239,68,68,0.45)";
+                    ctx.fillRect(cx, cy, cw, ch);
+                  }
+                  if (this.selectedCalibCell && this.selectedCalibCell.r === r && this.selectedCalibCell.c === c) {
+                    ctx.strokeStyle = "#facc15"; ctx.lineWidth = 2; ctx.strokeRect(cx + 1, cy + 1, cw - 2, ch - 2);
+                  }
+                  if (v !== "H") {
+                    ctx.fillStyle = "rgba(2,6,23,0.62)";
+                    ctx.fillRect(cx + cw * 0.18, cy + ch * 0.18, cw * 0.64, ch * 0.64);
+                    ctx.fillStyle = v === "F" ? "#fb923c" : "#38bdf8";
+                    ctx.fillText(String(v), cx + cw / 2, cy + ch / 2);
+                  }
+                }
+              }
+            }
+            ctx.strokeStyle = "#ef4444";
+            ctx.lineWidth = 2.5;
+            ctx.strokeRect(rx, ry, rw, rh);
+            // 8 黃色角點控制柄
+            const handles = [
+              [rx, ry], [rx + rw / 2, ry], [rx + rw, ry],
+              [rx, ry + rh / 2], [rx + rw, ry + rh / 2],
+              [rx, ry + rh], [rx + rw / 2, ry + rh], [rx + rw, ry + rh]
+            ];
+            ctx.fillStyle = "#facc15";
+            ctx.strokeStyle = "#020617";
+            ctx.lineWidth = 1.5;
+            for (const [hx, hy] of handles) {
+              ctx.fillRect(hx - 5, hy - 5, 10, 10);
+              ctx.strokeRect(hx - 5, hy - 5, 10, 10);
+            }
+            this.stageGeom = { mode: "calib", cssW, cssH, rx, ry, rw, rh };
+            return;
+          }
+
+          // (B) 實景 AR 投影模式 或 純淨獨立盤面模式
+          const res = this.lastResult;
+          const W = res ? res.width : this.cols;
+          const H = res ? res.height : this.rows;
+          const showRuler = this.optRuler && !isPip;
+          const padLeft = showRuler ? (H >= 100 ? 26 : 22) : 0;
+          const padTop = showRuler ? 18 : 0;
+
+          let availW, availH;
+          if (opts.fixedCssW && opts.fixedCssH) {
+            availW = opts.fixedCssW;
+            availH = opts.fixedCssH;
+          } else {
+            const wrap = canvas.parentElement;
+            availW = Math.max(260, (wrap ? wrap.clientWidth : 880) - (isPip ? 8 : 22));
+            availH = Math.max(200, (wrap ? wrap.clientHeight : 500) - (isPip ? 8 : 22));
+          }
+
+          let ts;
+          if (!isPip && this.zoom > 0) {
+            ts = clamp(Math.round(this.zoom), 8, 56);
+          } else {
+            ts = clamp(Math.min(Math.floor((availW - padLeft) / W), Math.floor((availH - padTop) / H)), W > 50 ? 7 : 10, 52);
+          }
+
+          const cssW = padLeft + W * ts;
+          const cssH = padTop + H * ts;
+          const dpr = opts.dpr || Math.min(2, window.devicePixelRatio || 1);
+          const bufW = Math.round(cssW * dpr);
+          const bufH = Math.round(cssH * dpr);
+          if (!opts.fixedCssW) {
+            if (canvas.width !== bufW || canvas.height !== bufH) { canvas.width = bufW; canvas.height = bufH; }
+            canvas.style.width = `${cssW}px`;
+            canvas.style.height = `${cssH}px`;
+          }
+          const offX = opts.offsetX || 0;
+          const offY = opts.offsetY || 0;
+          ctx.setTransform(dpr, 0, 0, dpr, offX * dpr, offY * dpr);
+          if (!opts.noClear) {
+            ctx.fillStyle = "#030712";
+            ctx.fillRect(0, 0, cssW, cssH);
+          }
+
+          if (!isPip) {
+            this.stageGeom = { mode, padLeft, padTop, ts, W, H, cssW, cssH };
+            const zl = $("ar-zoom-lbl");
+            if (zl) zl.textContent = this.zoom > 0 ? `${ts}px` : `自動(${ts}px)`;
+          }
+
+          if (!src) {
+            ctx.fillStyle = "#0f172a";
+            ctx.fillRect(0, 0, cssW, cssH);
+            ctx.strokeStyle = "#1e3a8a";
+            ctx.strokeRect(1, 1, cssW - 2, cssH - 2);
+            ctx.fillStyle = "#38bdf8";
+            ctx.font = "800 18px sans-serif";
+            ctx.textAlign = "center";
+            ctx.fillText("🎯 JSM Pro AR — 方案A 實景投影舞台", cssW / 2, cssH / 2 - 26);
+            ctx.fillStyle = "#94a3b8";
+            ctx.font = "500 13px sans-serif";
+            ctx.fillText("點擊上方「📡 開始分享螢幕」即時投影真實遊戲，或按「🎮 載入內建模擬踩地雷」立即體驗！", cssW / 2, cssH / 2 + 4);
+            ctx.fillStyle = "#a78bfa";
+            ctx.fillText("也可以直接按 Ctrl+V 貼上遊戲截圖，並點「🪟 永遠置頂懸浮窗 (PiP)」釘在遊戲旁邊", cssW / 2, cssH / 2 + 30);
+            return;
+          }
+
+          // 1. 底圖：實景 AR 投影直接貼上裁切後的真實遊戲畫面；純淨模式繪製向量棋盤
+          const p = this.getRoiPixels();
+          if (mode === "ar") {
+            ctx.drawImage(src.el, p.x, p.y, p.w, p.h, padLeft, padTop, W * ts, H * ts);
+          } else if (res && res.boardSnapshot) {
+            const b = res.boardSnapshot;
+            const numColors = { 1: "#2563eb", 2: "#16a34a", 3: "#dc2626", 4: "#312e81", 5: "#991b1b", 6: "#0d9488", 7: "#7e22ce", 8: "#475569" };
+            for (let y = 0; y < H; y++) {
+              for (let x = 0; x < W; x++) {
+                const tile = b.getTileXY(x, y);
+                const px = padLeft + x * ts, py = padTop + y * ts;
+                if (tile.isCovered()) {
+                  ctx.fillStyle = tile.isFlagged() ? "#334155" : "#475569";
+                  ctx.fillRect(px, py, ts, ts);
+                  ctx.fillStyle = "rgba(255,255,255,0.2)";
+                  ctx.fillRect(px, py, ts, 1.5); ctx.fillRect(px, py, 1.5, ts);
+                  ctx.fillStyle = "rgba(2,6,23,0.45)";
+                  ctx.fillRect(px, py + ts - 1.5, ts, 1.5); ctx.fillRect(px + ts - 1.5, py, 1.5, ts);
+                  if (tile.isFlagged()) {
+                    ctx.fillStyle = "#f8fafc"; ctx.fillRect(px + ts * 0.48, py + ts * 0.22, Math.max(1.2, ts * 0.1), ts * 0.56);
+                    ctx.fillStyle = "#ef4444"; ctx.beginPath(); ctx.moveTo(px + ts * 0.52, py + ts * 0.2); ctx.lineTo(px + ts * 0.2, py + ts * 0.36); ctx.lineTo(px + ts * 0.52, py + ts * 0.5); ctx.closePath(); ctx.fill();
+                  }
+                } else {
+                  ctx.fillStyle = "#e2e8f0"; ctx.fillRect(px, py, ts, ts);
+                  ctx.strokeStyle = "#cbd5e1"; ctx.lineWidth = 0.8; ctx.strokeRect(px + 0.4, py + 0.4, ts - 0.8, ts - 0.8);
+                  const v = tile.getValue();
+                  if (v > 0 && ts >= 9) {
+                    ctx.fillStyle = numColors[v] || "#0f172a";
+                    ctx.font = `800 ${Math.max(7, Math.floor(ts * 0.68))}px ui-monospace, sans-serif`;
+                    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+                    ctx.fillText(String(v), px + ts / 2, py + ts / 2 + 0.5);
+                  }
+                }
+              }
+            }
+          }
+
+          if (!res || !res.boardSnapshot) return;
+          const b = res.boardSnapshot;
+          const alpha = clamp(this.opacity, 0.2, 1.0);
+
+          const rankMap = new Map();
+          for (const it of res.top10 || []) {
+            const k = `${it.x},${it.y}`;
+            if (!rankMap.has(k)) rankMap.set(k, it);
+          }
+          const activeItem =
+            (this.hoverRank > 0 ? (res.top10 || []).find((it) => it.rank === this.hoverRank) : null) ||
+            (this.selectedCell ? (res.top10 || []).find((it) => it.x === this.selectedCell.x && it.y === this.selectedCell.y) : null) ||
+            (res.top10 && res.top10[0]) || null;
+
+          // 座標標尺
+          if (showRuler) {
+            ctx.save();
+            ctx.fillStyle = "#0b1222";
+            ctx.fillRect(0, 0, cssW, padTop);
+            ctx.fillRect(0, 0, padLeft, cssH);
+            const fx = this.hoverCell ? this.hoverCell.x : activeItem ? activeItem.x : -1;
+            const fy = this.hoverCell ? this.hoverCell.y : activeItem ? activeItem.y : -1;
+            ctx.font = `700 ${Math.min(11, Math.max(8, Math.floor(ts * 0.4)))}px ui-monospace, sans-serif`;
+            ctx.textAlign = "center"; ctx.textBaseline = "middle";
+            const xStep = ts < 10 ? 5 : ts < 16 ? 2 : 1;
+            for (let x = 0; x < W; x++) {
+              if (x !== fx && x % xStep !== 0) continue;
+              ctx.fillStyle = x === fx ? "#facc15" : "#94a3b8";
+              ctx.fillText(String(x), padLeft + (x + 0.5) * ts, padTop * 0.52);
+            }
+            for (let y = 0; y < H; y++) {
+              if (y !== fy && y % xStep !== 0) continue;
+              ctx.fillStyle = y === fy ? "#facc15" : "#94a3b8";
+              ctx.fillText(String(y), padLeft * 0.5, padTop + (y + 0.5) * ts);
+            }
+            ctx.restore();
+          }
+
+          const flagSet = new Set(), openSet = new Set(), f50Set = new Set();
+          if (res.forced5050 && res.forced5050.tiles) for (const ft of res.forced5050.tiles) f50Set.add(`${ft.x},${ft.y}`);
+          if (activeItem && activeItem.action === "chord") {
+            for (const ft of activeItem.flagTargets || []) flagSet.add(`${ft.x},${ft.y}`);
+            for (const ot of activeItem.openTargets || []) openSet.add(`${ot.x},${ot.y}`);
+          }
+
+          // 2. 疊加半透明 AR 投影圖層（安全綠 / 地雷紅 / 機率% / 必然50/50 / Chord插旗 / Top-10）
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          for (let y = 0; y < H; y++) {
+            for (let x = 0; x < W; x++) {
+              const tile = b.getTileXY(x, y);
+              const px = padLeft + x * ts, py = padTop + y * ts;
+              const prob = res.tileProbs ? res.tileProbs[tile.index] : -1;
+              const key = `${x},${y}`;
+
+              if (this.optTint && tile.isCovered() && !tile.isFlagged()) {
+                if (prob === 1) {
+                  ctx.fillStyle = "rgba(34, 197, 94, 0.44)";
+                  ctx.fillRect(px + 1, py + 1, ts - 2, ts - 2);
+                  ctx.strokeStyle = "rgba(74, 222, 128, 0.92)";
+                  ctx.lineWidth = 1.4;
+                  ctx.strokeRect(px + 1.5, py + 1.5, ts - 3, ts - 3);
+                } else if (prob === 0) {
+                  ctx.fillStyle = "rgba(239, 68, 68, 0.48)";
+                  ctx.fillRect(px + 1, py + 1, ts - 2, ts - 2);
+                  ctx.strokeStyle = "#f87171";
+                  ctx.lineWidth = 1.4;
+                  ctx.strokeRect(px + 1.5, py + 1.5, ts - 3, ts - 3);
+                } else if (this.optProb && prob > 0 && prob < 1 && ts >= 16) {
+                  ctx.fillStyle = "rgba(15, 23, 42, 0.56)";
+                  ctx.fillRect(px + 1, py + 1, ts - 2, ts - 2);
+                  ctx.fillStyle = prob >= 0.8 ? "#38bdf8" : prob >= 0.6 ? "#fbbf24" : "#fca5a5";
+                  ctx.font = `800 ${Math.max(8, Math.floor(ts * 0.36))}px ui-monospace, sans-serif`;
+                  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+                  ctx.fillText(String(Math.round((1 - prob) * 100)), px + ts / 2, py + ts / 2);
+                }
+              }
+
+              if (f50Set.has(key)) {
+                ctx.save();
+                ctx.fillStyle = "rgba(244, 63, 94, 0.42)";
+                ctx.fillRect(px + 1, py + 1, ts - 2, ts - 2);
+                ctx.strokeStyle = "#fb7185";
+                ctx.lineWidth = 2.4;
+                ctx.setLineDash([4, 2]);
+                ctx.strokeRect(px + 1, py + 1, ts - 2, ts - 2);
+                ctx.restore();
+              }
+
+              if (openSet.has(key)) {
+                ctx.save();
+                ctx.strokeStyle = "#22c55e";
+                ctx.lineWidth = 2.4;
+                ctx.strokeRect(px + 1.5, py + 1.5, ts - 3, ts - 3);
+                ctx.restore();
+              }
+
+              if (flagSet.has(key)) {
+                ctx.save();
+                ctx.fillStyle = "rgba(239, 68, 68, 0.62)";
+                ctx.fillRect(px + 1, py + 1, ts - 2, ts - 2);
+                ctx.strokeStyle = "#fb923c";
+                ctx.lineWidth = 2.6;
+                ctx.strokeRect(px + 1, py + 1, ts - 2, ts - 2);
+                ctx.fillStyle = "#ffffff";
+                ctx.fillRect(px + ts * 0.52, py + ts * 0.16, Math.max(1.5, ts * 0.11), ts * 0.68);
+                ctx.fillStyle = "#fde047";
+                ctx.beginPath();
+                ctx.moveTo(px + ts * 0.56, py + ts * 0.16);
+                ctx.lineTo(px + ts * 0.16, py + ts * 0.35);
+                ctx.lineTo(px + ts * 0.56, py + ts * 0.52);
+                ctx.closePath();
+                ctx.fill();
+                ctx.restore();
+              }
+
+              if (this.optRank) {
+                const rec = rankMap.get(key);
+                if (rec) {
+                  const isH = this.hoverRank === rec.rank;
+                  const is1 = rec.rank === 1;
+                  const is3 = rec.rank <= 3;
+                  ctx.save();
+                  ctx.globalAlpha = Math.min(1, alpha + 0.18);
+                  if (rec.action === "chord") {
+                    ctx.strokeStyle = isH || is1 ? "#facc15" : "#38bdf8";
+                    ctx.lineWidth = isH || is1 ? 3 : 2;
+                    ctx.strokeRect(px + 1, py + 1, ts - 2, ts - 2);
+                    const bw = Math.max(10, ts * 0.56), bh = Math.max(10, ts * 0.52);
+                    ctx.fillStyle = isH || is1 ? "#facc15" : "#38bdf8";
+                    ctx.fillRect(px + ts - bw, py, bw, bh);
+                    ctx.fillStyle = "#020617";
+                    ctx.font = `900 ${Math.max(8, Math.floor(ts * 0.42))}px sans-serif`;
+                    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+                    ctx.fillText(String(rec.rank), px + ts - bw / 2, py + bh / 2);
+                  } else {
+                    ctx.fillStyle = rec.isForced5050 ? "#f43f5e" : is1 ? "#facc15" : is3 ? "#38bdf8" : "rgba(15,23,42,0.88)";
+                    const r = Math.max(5.5, ts * 0.4);
+                    ctx.beginPath();
+                    ctx.arc(px + ts / 2, py + ts / 2, r, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.strokeStyle = isH ? "#ffffff" : is1 ? "#fef08a" : "rgba(255,255,255,0.5)";
+                    ctx.lineWidth = isH || is1 ? 2.2 : 1.2;
+                    ctx.stroke();
+                    ctx.fillStyle = rec.isForced5050 ? "#fff" : is1 || is3 ? "#020617" : "#f8fafc";
+                    ctx.font = `900 ${Math.max(8, Math.floor(ts * 0.52))}px sans-serif`;
+                    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+                    ctx.fillText(String(rec.rank), px + ts / 2, py + ts / 2 + 0.5);
+                  }
+                  ctx.restore();
+                }
+              }
+
+              if (!isPip && this.hoverCell && this.hoverCell.x === x && this.hoverCell.y === y) {
+                ctx.strokeStyle = "#ffffff";
+                ctx.lineWidth = 2;
+                ctx.strokeRect(px + 1, py + 1, ts - 2, ts - 2);
+              }
+            }
+          }
+
+          // Chord 黃色虛線箭頭連接線（清楚指出雙鍵與要插的旗子）
+          if (activeItem && activeItem.action === "chord" && (activeItem.flagTargets || []).length) {
+            ctx.save();
+            ctx.globalAlpha = 0.96;
+            ctx.strokeStyle = "#facc15";
+            ctx.lineWidth = Math.max(2, ts * 0.09);
+            ctx.setLineDash([5, 3]);
+            const x0 = padLeft + (activeItem.x + 0.5) * ts;
+            const y0 = padTop + (activeItem.y + 0.5) * ts;
+            for (const ft of activeItem.flagTargets) {
+              ctx.beginPath();
+              ctx.moveTo(x0, y0);
+              ctx.lineTo(padLeft + (ft.x + 0.5) * ts, padTop + (ft.y + 0.5) * ts);
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
+          ctx.restore();
+        },
+
+        renderMainCanvas() {
+          this.drawBoardView($("ar-main-canvas"), { isPip: false });
+        },
+
+        renderSidebar(res) {
+          if (!res) return;
+          $("ar-status-pill").textContent = res.statusText || "--";
+          $("ar-kpi-win").textContent = res.winRateText || "--";
+          $("ar-kpi-sols").textContent = res.solutionsText || "--";
+          $("ar-kpi-safe").textContent = `雷${res.bombsLeft} / 安${res.safeCount}`;
+          $("ar-kpi-ms").textContent = res.elapsedMs !== undefined ? `${res.elapsedMs}ms` : "--";
+
+          const f50 = res.forced5050;
+          const bar = $("ar-5050-bar");
+          if (f50 && f50.primary) {
+            bar.classList.remove("hidden");
+            $("ar-5050-txt").textContent = `⚡ ${f50.kind}：${f50.tiles.slice(0, 3).map((t) => `(${t.x},${t.y})`).join(" / ")}（存活 ${(f50.prob * 100).toFixed(1)}%，早猜省時）`;
+          } else {
+            bar.classList.add("hidden");
+          }
+
+          const top1 = res.top10 && res.top10[0];
+          if (top1 && top1.action === "chord" && (top1.flagTargets || []).length) {
+            this.setStageTip(`🚩 #1 指引：先在紅框 ${top1.flagTargets.map((f) => `(${f.x},${f.y})`).join("、")} 插旗 ➔ 再雙鍵點擊 (${top1.x},${top1.y}) 開 ${(top1.openTargets || []).length} 格！`, "#fbbf24");
+          } else if (top1) {
+            this.setStageTip(`🎯 #1 推薦：(${top1.x},${top1.y}) ${top1.actionText}｜安全 ${(top1.safety1 * 100).toFixed(1)}%｜${top1.step2Desc}`, "#38bdf8");
+          }
+
+          const tbody = $("ar-top10-body");
+          if (!res.top10 || !res.top10.length) {
+            tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:#94a3b8;padding:12px;">${res.statusText}</td></tr>`;
+          } else {
+            tbody.innerHTML = res.top10.map((it) => {
+              const bCls = it.isForced5050 ? "r50" : it.rank === 1 ? "r1" : it.rank === 2 ? "r2" : it.rank === 3 ? "r3" : "";
+              const rCls = it.isForced5050 ? "ar-row-5050" : it.rank === 1 ? "ar-row-1" : "";
+              const sc = it.safety1 === 1 ? "#4ade80" : it.safety1 >= 0.8 ? "#38bdf8" : it.safety1 >= 0.6 ? "#fbbf24" : "#f87171";
+              return `<tr class="ar-row ${rCls}" data-rank="${it.rank}">
+                <td><span class="ar-badge ${bCls}">${it.rank}</span></td>
+                <td><strong>(${it.x},${it.y})</strong><div style="font-size:9px;color:#94a3b8;">${it.actionText}</div></td>
+                <td style="color:${sc};font-weight:700;">${(it.safety1 * 100).toFixed(it.safety1 === 1 ? 0 : 1)}%</td>
+                <td style="font-size:10px;color:#cbd5e1;">${it.step2Desc}</td>
+                <td>${SimGame.active ? `<button class="btn-sm btn-green ar-sim-exec" data-rank="${it.rank}" style="padding:2px 5px;">▶</button>` : ""}</td>
+              </tr>`;
+            }).join("");
+
+            tbody.querySelectorAll(".ar-row").forEach((tr) => {
+              const rank = Number(tr.dataset.rank);
+              tr.addEventListener("mouseenter", () => { this.hoverRank = rank; this.renderMainCanvas(); this.renderPipFrame(); });
+              tr.addEventListener("mouseleave", () => { this.hoverRank = -1; this.renderMainCanvas(); this.renderPipFrame(); });
+              tr.addEventListener("click", (ev) => {
+                if (ev.target.closest(".ar-sim-exec")) return;
+                const it = res.top10.find((x) => x.rank === rank);
+                if (it) { this.selectedCell = { x: it.x, y: it.y }; this.renderMainCanvas(); this.renderPipFrame(); }
+              });
+            });
+            tbody.querySelectorAll(".ar-sim-exec").forEach((btn) => {
+              btn.addEventListener("click", async (ev) => {
+                ev.stopPropagation();
+                const it = res.top10.find((x) => x.rank === Number(btn.dataset.rank));
+                if (it && await SimGame.execRec(it)) this.captureAndAnalyze(true);
+              });
+            });
+          }
+        },
+
+        // =====================================================================
+        // 8. 永遠置頂懸浮小窗 (Document PiP 互動窗 ＋ Video PiP 無邊框備援)
+        // =====================================================================
+        async openDocumentPiP() {
+          if (this.pipWin && !this.pipWin.closed) {
+            this.pipWin.close();
+            this.pipWin = null;
+            this.updatePipSupportBadge();
+            return;
+          }
+          if (!("documentPictureInPicture" in window)) {
+            return this.openVideoPiP();
+          }
+          try {
+            const pipWin = await window.documentPictureInPicture.requestWindow({ width: 700, height: 470 });
+            this.pipWin = pipWin;
+            pipWin.document.title = "JSM Pro AR — 永遠置頂投影小窗";
+            const style = pipWin.document.createElement("style");
+            style.textContent = `
+              *{box-sizing:border-box;}
+              html,body{margin:0;padding:0;width:100%;height:100%;background:#050b16;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;overflow:hidden;display:flex;flex-direction:column;}
+              .bar{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 8px;background:#0f172a;border-bottom:1px solid #1e293b;font-size:11px;flex-shrink:0;flex-wrap:wrap;}
+              .btns{display:flex;gap:3px;align-items:center;}
+              button{background:#1e293b;color:#f8fafc;border:1px solid #334155;border-radius:5px;padding:2px 6px;font-size:11px;font-weight:700;cursor:pointer;}
+              button.on{background:#2563eb;border-color:#38bdf8;}
+              .stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:4px;overflow:hidden;}
+              canvas{display:block;border-radius:4px;}
+            `;
+            pipWin.document.head.appendChild(style);
+            pipWin.document.body.innerHTML = `
+              <div class="bar">
+                <div id="pip-hud" style="font-weight:800;color:#facc15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🎯 JSM Pro AR 置頂投影</div>
+                <div class="btns">
+                  <button data-m="winrate" class="${this.mode === "winrate" ? "on" : ""}">🏆</button>
+                  <button data-m="efficiency" class="${this.mode === "efficiency" ? "on" : ""}">⚡</button>
+                  <button data-m="speed" class="${this.mode === "speed" ? "on" : ""}">⏱</button>
+                  <button id="pip-toggle-view">${this.viewMode === "mirror" ? "🪞" : "🎯"}</button>
+                </div>
+              </div>
+              <div class="stage"><canvas id="pip-canvas"></canvas></div>
+            `;
+            this.pipCanvas = pipWin.document.getElementById("pip-canvas");
+            pipWin.document.querySelectorAll("button[data-m]").forEach((btn) => {
+              btn.addEventListener("click", () => {
+                this.setMode(btn.dataset.m);
+                pipWin.document.querySelectorAll("button[data-m]").forEach((b) => b.classList.toggle("on", b.dataset.m === this.mode));
+              });
+            });
+            pipWin.document.getElementById("pip-toggle-view").addEventListener("click", (e) => {
+              this.setViewMode(this.viewMode === "mirror" ? "ar" : "mirror");
+              e.target.textContent = this.viewMode === "mirror" ? "🪞" : "🎯";
+            });
+            pipWin.addEventListener("resize", () => this.renderPipFrame());
+            pipWin.addEventListener("pagehide", () => {
+              this.pipWin = null;
+              this.pipCanvas = null;
+              this.updatePipSupportBadge();
+            });
+            this.updatePipSupportBadge();
+            this.renderPipFrame();
+          } catch (err) {
+            this.setCapMsg(`互動置頂窗開啟失敗（將自動改用視訊 PiP）：${err.message || err}`, "#fbbf24");
+            await this.openVideoPiP();
+          }
+        },
+
+        async openVideoPiP() {
+          try {
+            const pv = $("ar-pip-video");
+            if (document.pictureInPictureElement === pv) {
+              await document.exitPictureInPicture();
+              this.pipVideoActive = false;
+              this.updatePipSupportBadge();
+              return;
+            }
+            this.renderVideoPipCanvas();
+            if (!pv.srcObject) {
+              pv.srcObject = this.pipStreamCanvas.captureStream(12);
+            }
+            await pv.play();
+            await pv.requestPictureInPicture();
+            this.pipVideoActive = true;
+            pv.addEventListener("leavepictureinpicture", () => {
+              this.pipVideoActive = false;
+              this.updatePipSupportBadge();
+            }, { once: true });
+            this.updatePipSupportBadge();
+          } catch (err) {
+            this.setCapMsg(`視訊 PiP 開啟失敗：${err.message || err}`, "#f87171");
+          }
+        },
+
+        renderVideoPipCanvas() {
+          const c = this.pipStreamCanvas;
+          const ctx = c.getContext("2d");
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.fillStyle = "#050b16";
+          ctx.fillRect(0, 0, c.width, c.height);
+          ctx.fillStyle = "#0f172a";
+          ctx.fillRect(0, 0, c.width, 36);
+          const res = this.lastResult;
+          const t1 = res && res.top10 && res.top10[0];
+          const hudText = t1
+            ? `🎯 #1 (${t1.x},${t1.y}) ${t1.actionText}  |  勝率 ${res.winRateText}  |  ${res.statusText}`
+            : "🎯 JSM Pro AR — 永遠置頂投影小窗";
+          ctx.fillStyle = "#facc15";
+          ctx.font = "800 16px system-ui, sans-serif";
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          ctx.fillText(hudText, 12, 18);
+          this.drawBoardView(c, { isPip: true, fixedCssW: c.width - 16, fixedCssH: c.height - 46, offsetX: 8, offsetY: 42, dpr: 1, noClear: true });
+        },
+
+        renderPipFrame() {
+          if (this.pipWin && !this.pipWin.closed && this.pipCanvas) {
+            this.drawBoardView(this.pipCanvas, { isPip: true });
+            const hud = this.pipWin.document.getElementById("pip-hud");
+            if (hud) {
+              const res = this.lastResult;
+              const t1 = res && res.top10 && res.top10[0];
+              hud.textContent = t1
+                ? `#1 (${t1.x},${t1.y}) ${t1.actionText}｜勝率 ${res.winRateText}｜${res.statusText}`
+                : "🎯 JSM Pro AR 置頂投影";
+            }
+          }
+          if (this.pipVideoActive) {
+            this.renderVideoPipCanvas();
+          }
+        },
+
+        // =====================================================================
+        // 9. 事件綁定（含實景模擬器直接點格、紅框拖拉、Ctrl+V 貼圖）
+        // =====================================================================
+        setMode(m) {
+          this.mode = m;
+          document.querySelectorAll(".ar-mode-btn").forEach((b) => {
+            b.classList.remove("btn-blue", "btn-green", "btn-purple");
+            if (b.dataset.mode === m) b.classList.add(m === "winrate" ? "btn-blue" : m === "efficiency" ? "btn-green" : "btn-purple");
+          });
+          this.captureAndAnalyze(true);
+        },
+
+        setViewMode(vm) {
+          this.viewMode = vm;
+          document.querySelectorAll(".ar-seg button").forEach((b) => b.classList.toggle("active", b.dataset.view === vm));
+          $("ar-calib-bar").classList.toggle("hidden", vm !== "calib");
+          this.renderMainCanvas();
+          this.renderPipFrame();
+        },
+
+        canvasToCell(ev) {
+          const g = this.stageGeom;
+          if (!g || g.mode === "calib" || !g.ts) return null;
+          const rect = $("ar-main-canvas").getBoundingClientRect();
+          const rx = ((ev.clientX - rect.left) / rect.width) * g.cssW - g.padLeft;
+          const ry = ((ev.clientY - rect.top) / rect.height) * g.cssH - g.padTop;
+          const x = Math.floor(rx / g.ts);
+          const y = Math.floor(ry / g.ts);
+          if (x < 0 || x >= g.W || y < 0 || y >= g.H) return null;
+          return { x, y };
+        },
+
+        bindEvents() {
+          $("ar-btn-share").addEventListener("click", () => this.startScreenShare());
+          $("ar-btn-stop").addEventListener("click", () => this.stopScreenShare(true));
+          $("ar-btn-sim").addEventListener("click", () => this.startSimulator());
+          $("ar-btn-sim-reset").addEventListener("click", () => this.startSimulator());
+          $("ar-sim-preset").addEventListener("change", () => { if (SimGame.active) this.startSimulator(); });
+          $("ar-btn-img").addEventListener("click", () => $("ar-img-file").click());
+          $("ar-img-file").addEventListener("change", (e) => {
+            const f = e.target.files && e.target.files[0];
+            if (f) this.loadImageBlob(f, `圖片 ${f.name}`);
+            e.target.value = "";
+          });
+          window.addEventListener("paste", (ev) => {
+            const items = ev.clipboardData && ev.clipboardData.items;
+            if (!items) return;
+            for (const it of items) {
+              if (it.type && it.type.startsWith("image/")) {
+                const blob = it.getAsFile();
+                if (blob) { ev.preventDefault(); this.loadImageBlob(blob, "剪貼簿截圖"); }
+                break;
+              }
+            }
+          });
+
+          $("ar-btn-pip").addEventListener("click", () => this.openDocumentPiP());
+          $("ar-pip-main-btn").addEventListener("click", () => this.openDocumentPiP());
+          $("ar-pip-video-btn").addEventListener("click", () => this.openVideoPiP());
+
+          document.querySelectorAll(".ar-seg button").forEach((b) => b.addEventListener("click", () => this.setViewMode(b.dataset.view)));
+          document.querySelectorAll(".ar-mode-btn").forEach((b) => b.addEventListener("click", () => this.setMode(b.dataset.mode)));
+
+          $("ar-opacity").addEventListener("input", (e) => {
+            this.opacity = Number(e.target.value) / 100;
+            $("ar-opacity-val").textContent = `${e.target.value}%`;
+            this.renderMainCanvas();
+            this.renderPipFrame();
+          });
+          $("ar-opt-tint").addEventListener("change", (e) => { this.optTint = e.target.checked; this.renderMainCanvas(); this.renderPipFrame(); });
+          $("ar-opt-prob").addEventListener("change", (e) => { this.optProb = e.target.checked; this.renderMainCanvas(); this.renderPipFrame(); });
+          $("ar-opt-rank").addEventListener("change", (e) => { this.optRank = e.target.checked; this.renderMainCanvas(); this.renderPipFrame(); });
+          $("ar-opt-ruler").addEventListener("change", (e) => { this.optRuler = e.target.checked; this.renderMainCanvas(); });
+
+          $("ar-zin").addEventListener("click", () => { this.zoom = clamp((this.zoom || (this.stageGeom?.ts || 24)) + 4, 8, 56); this.renderMainCanvas(); });
+          $("ar-zout").addEventListener("click", () => { this.zoom = clamp((this.zoom || (this.stageGeom?.ts || 24)) - 4, 8, 56); this.renderMainCanvas(); });
+          $("ar-zfit").addEventListener("click", () => { this.zoom = 0; this.renderMainCanvas(); });
+
+          $("ar-opt-zero").addEventListener("change", (e) => { this.openingZero = e.target.checked; this.captureAndAnalyze(true); });
+          $("ar-opt-5050").addEventListener("change", (e) => { this.early5050 = e.target.checked; this.captureAndAnalyze(true); });
+          $("ar-5050-go").addEventListener("click", async () => {
+            const p50 = this.lastResult?.forced5050?.primary;
+            if (!p50) return;
+            if (SimGame.active && await SimGame.actOnCell(p50.x, p50.y, ACTION_CLEAR)) {
+              this.captureAndAnalyze(true);
+            } else {
+              this.selectedCell = { x: p50.x, y: p50.y };
+              this.renderMainCanvas();
+              this.renderPipFrame();
+            }
+          });
+
+          $("ar-inp-cols").addEventListener("change", (e) => { this.cols = clamp(e.target.value, 5, 120); this.captureAndAnalyze(true); });
+          $("ar-inp-rows").addEventListener("change", (e) => { this.rows = clamp(e.target.value, 5, 120); this.captureAndAnalyze(true); });
+          $("ar-inp-mines").addEventListener("change", (e) => { this.mines = clamp(e.target.value, 1, 9999); this.captureAndAnalyze(true); });
+          $("ar-opt-autodim").addEventListener("change", (e) => { this.autoDetectDims = e.target.checked; });
+          $("ar-opt-tol").addEventListener("change", (e) => { this.tolerant = e.target.checked; this.captureAndAnalyze(true); });
+          $("ar-fps-sel").addEventListener("change", (e) => { this.fps = Number(e.target.value) || 4; if (this.autoSync) this.toggleAutoSync(true); });
+
+          $("ar-btn-auto").addEventListener("click", () => { this.autoDetectBoard(); this.captureAndAnalyze(true); });
+          $("ar-btn-sync").addEventListener("click", () => this.captureAndAnalyze(true));
+          $("ar-btn-loop").addEventListener("click", () => this.toggleAutoSync());
+          $("ar-btn-exec1").addEventListener("click", async () => {
+            const t1 = this.lastResult?.top10?.[0];
+            if (t1 && await SimGame.execRec(t1)) this.captureAndAnalyze(true);
+          });
+
+          // 校準條按鈕
+          $("ar-cal-auto").addEventListener("click", () => { this.autoDetectBoard(); this.captureAndAnalyze(true); });
+          $("ar-cal-dim").addEventListener("click", () => this.detectDimsInRoi(false));
+          $("ar-cal-snap").addEventListener("click", () => this.snapRoiToGrid(false));
+          $("ar-cal-labels").addEventListener("click", (e) => {
+            this.showCalibLabels = !this.showCalibLabels;
+            e.target.textContent = this.showCalibLabels ? "🏷 辨識標籤(開)" : "🏷 辨識標籤(關)";
+            e.target.classList.toggle("btn-blue", this.showCalibLabels);
+            this.renderMainCanvas();
+          });
+          $("ar-cal-pick").addEventListener("click", (e) => {
+            this.pickCellMode = !this.pickCellMode;
+            e.target.textContent = this.pickCellMode ? "🎯 點格學色樣(開)" : "🎯 點格學色樣(關)";
+            e.target.classList.toggle("btn-amber", this.pickCellMode);
+          });
+          document.querySelectorAll("button[data-nudge]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const [dx, dy, dw, dh] = btn.dataset.nudge.split(",").map(Number);
+              const p = this.getRoiPixels();
+              this.setRoiPixels(p.x + dx, p.y + dy, p.w + dw, p.h + dh);
+              this.captureAndAnalyze(true);
+            });
+          });
+          document.querySelectorAll(".ar-learn-btn").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              if (!this.selectedCalibCell) { this.setCapMsg("請先在「✂️ 校準紅框與色樣」畫布點選一格再按正確值！", "#fbbf24"); return; }
+              this.learnCell(this.selectedCalibCell.r, this.selectedCalibCell.c, btn.dataset.val);
+            });
+          });
+          $("ar-cal-reset-prof").addEventListener("click", () => {
+            this.colorProfiles = {};
+            saveJson(STORAGE_PROFILES, {});
+            this.setCapMsg("已重置所有自訂色樣學習紀錄", "#fbbf24");
+            this.captureAndAnalyze(true);
+          });
+
+          // 主畫布滑鼠互動：AR模式可點選格／直接玩模擬器；校準模式可拖動紅框與8個黃色角點
+          const canvas = $("ar-main-canvas");
+          const relPt = (ev) => {
+            const rect = canvas.getBoundingClientRect();
+            return { x: clamp((ev.clientX - rect.left) / rect.width, 0, 1), y: clamp((ev.clientY - rect.top) / rect.height, 0, 1) };
+          };
+          const hitHandle = (pt) => {
+            const r = this.roi, tol = 0.025;
+            const nearL = Math.abs(pt.x - r.x) < tol, nearR = Math.abs(pt.x - (r.x + r.w)) < tol;
+            const nearT = Math.abs(pt.y - r.y) < tol, nearB = Math.abs(pt.y - (r.y + r.h)) < tol;
+            if (nearL && nearT) return "nw";
+            if (nearR && nearT) return "ne";
+            if (nearL && nearB) return "sw";
+            if (nearR && nearB) return "se";
+            if (nearT && pt.x > r.x && pt.x < r.x + r.w) return "n";
+            if (nearB && pt.x > r.x && pt.x < r.x + r.w) return "s";
+            if (nearL && pt.y > r.y && pt.y < r.y + r.h) return "w";
+            if (nearR && pt.y > r.y && pt.y < r.y + r.h) return "e";
+            if (pt.x > r.x && pt.x < r.x + r.w && pt.y > r.y && pt.y < r.y + r.h) return "move";
+            return "new";
+          };
+
+          canvas.addEventListener("mousedown", async (ev) => {
+            if (ev.button !== 0) return;
+            if (this.viewMode === "calib") {
+              const pt = relPt(ev);
+              if (this.pickCellMode && pt.x >= this.roi.x && pt.x <= this.roi.x + this.roi.w && pt.y >= this.roi.y && pt.y <= this.roi.y + this.roi.h) {
+                const c = clamp(Math.floor(((pt.x - this.roi.x) / this.roi.w) * this.cols), 0, this.cols - 1);
+                const r = clamp(Math.floor(((pt.y - this.roi.y) / this.roi.h) * this.rows), 0, this.rows - 1);
+                this.selectedCalibCell = { r, c };
+                this.setCapMsg(`已選取校準格 (${c},${r})，目前辨識=${this.lastGrid?.[r]?.[c]}；請按下方「修正為」學習色樣`, "#fbbf24");
+                this.renderMainCanvas();
+                return;
+              }
+              this.dragState = { mode: hitHandle(pt), start: pt, orig: { ...this.roi } };
+              return;
+            }
+            const cell = this.canvasToCell(ev);
+            if (!cell) return;
+            this.selectedCell = cell;
+            if (SimGame.active && SimGame.board && !SimGame.board.isGameover()) {
+              const t = SimGame.board.getTileXY(cell.x, cell.y);
+              if (t && t.isCovered() && !t.isFlagged()) {
+                if (await SimGame.actOnCell(cell.x, cell.y, ACTION_CLEAR)) this.captureAndAnalyze(true);
+              } else if (t && !t.isCovered() && t.getValue() > 0 && SimGame.board.adjacentFlagsPlaced(t) === t.getValue()) {
+                if (await SimGame.actOnCell(cell.x, cell.y, ACTION_CHORD)) this.captureAndAnalyze(true);
+              }
+            } else {
+              this.renderMainCanvas();
+              this.renderPipFrame();
+            }
+          });
+
+          canvas.addEventListener("contextmenu", async (ev) => {
+            ev.preventDefault();
+            if (this.viewMode === "calib" || !SimGame.active) return;
+            const cell = this.canvasToCell(ev);
+            if (cell && await SimGame.actOnCell(cell.x, cell.y, ACTION_FLAG)) {
+              this.captureAndAnalyze(true);
+            }
+          });
+
+          canvas.addEventListener("mousemove", (ev) => {
+            if (this.viewMode === "calib") return;
+            const cell = this.canvasToCell(ev);
+            const changed = (cell?.x !== this.hoverCell?.x) || (cell?.y !== this.hoverCell?.y);
+            this.hoverCell = cell;
+            if (changed) {
+              this.renderMainCanvas();
+              if (cell && this.lastResult && this.lastResult.boardSnapshot) {
+                const t = this.lastResult.boardSnapshot.getTileXY(cell.x, cell.y);
+                const p = this.lastResult.tileProbs ? this.lastResult.tileProbs[t.index] : -1;
+                const rec = (this.lastResult.top10 || []).find((it) => it.x === cell.x && it.y === cell.y);
+                if (rec) this.setStageTip(`(${cell.x},${cell.y}) Top #${rec.rank} ${rec.actionText}｜安全 ${(rec.safety1 * 100).toFixed(1)}%｜${rec.step2Desc}`, "#38bdf8");
+                else if (t.isCovered() && p >= 0) this.setStageTip(`(${cell.x},${cell.y}) 未開格｜安全率 ${(p * 100).toFixed(2)}%（雷率 ${((1 - p) * 100).toFixed(2)}%）`, "#cbd5e1");
+              }
+            }
+          });
+          canvas.addEventListener("mouseleave", () => { this.hoverCell = null; this.renderMainCanvas(); });
+
+          window.addEventListener("mousemove", (ev) => {
+            if (!this.dragState) return;
+            const p = relPt(ev);
+            const { mode, start, orig } = this.dragState;
+            const dx = p.x - start.x, dy = p.y - start.y;
+            let x1 = orig.x, y1 = orig.y, x2 = orig.x + orig.w, y2 = orig.y + orig.h;
+            if (mode === "new") { x1 = Math.min(start.x, p.x); y1 = Math.min(start.y, p.y); x2 = Math.max(start.x, p.x); y2 = Math.max(start.y, p.y); }
+            else if (mode === "move") { const nx = clamp(orig.x + dx, 0, 1 - orig.w), ny = clamp(orig.y + dy, 0, 1 - orig.h); x1 = nx; y1 = ny; x2 = nx + orig.w; y2 = ny + orig.h; }
+            else {
+              if (mode.includes("w")) x1 = clamp(orig.x + dx, 0, x2 - 0.03);
+              if (mode.includes("e")) x2 = clamp(orig.x + orig.w + dx, x1 + 0.03, 1);
+              if (mode.includes("n")) y1 = clamp(orig.y + dy, 0, y2 - 0.03);
+              if (mode.includes("s")) y2 = clamp(orig.y + orig.h + dy, y1 + 0.03, 1);
+            }
+            this.roi = { x: x1, y: y1, w: Math.max(0.03, x2 - x1), h: Math.max(0.03, y2 - y1) };
+            this.renderMainCanvas();
+          });
+          window.addEventListener("mouseup", () => {
+            if (!this.dragState) return;
+            this.dragState = null;
+            saveJson(STORAGE_ROI, this.roi);
+            this.captureAndAnalyze(true);
+          });
+          window.addEventListener("resize", () => this.renderMainCanvas());
+        }
+      };
+
+      window.__JSM_AR_APP__ = App;
+      window.__JSM_AR_SIM__ = SimGame;
+
+      if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", () => App.init());
+      } else {
+        App.init();
+      }
+    })();
+  </script>
+</body>
+</html>

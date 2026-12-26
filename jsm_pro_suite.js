@@ -2,7 +2,8 @@
   "use strict";
 
   // JSMinesweeper Pro Suite (GitHub Pages) | Version: 2026.12.23-2338
-  const SUITE_VERSION = "2026.12.26-0928";
+  const SUITE_VERSION = "2026.12.26-1451";
+  const IS_STANDALONE = Boolean(window.__JSM_PRO_STANDALONE__);
 
   // 支援熱更新：若頁面已載入舊版面板，先清理舊 DOM、事件與計時器再掛載新版
   try {
@@ -1316,13 +1317,14 @@
   const ScreenCapture = {
     stream: null,
     video: document.createElement("video"),
+    stillSource: null,
     offCanvas: document.createElement("canvas"),
     offCtx: null,
     autoSync: false,
     syncTimer: null,
     fps: 3,
     tolerant: true,
-    mirrorOnly: false,
+    mirrorOnly: IS_STANDALONE,
     autoDetectDims: true,
     rows: 16,
     cols: 30,
@@ -1404,21 +1406,62 @@
       UI.updateCapButtons();
     },
 
+    getMediaSource() {
+      if (this.video.videoWidth && this.video.videoHeight) {
+        return { el: this.video, w: this.video.videoWidth, h: this.video.videoHeight };
+      }
+      if (this.stillSource && this.stillSource.width && this.stillSource.height) {
+        return { el: this.stillSource, w: this.stillSource.width, h: this.stillSource.height };
+      }
+      return null;
+    },
+
+    async loadImageBlob(blob, label = "截圖") {
+      if (!blob) return;
+      try {
+        const url = URL.createObjectURL(blob);
+        const img = new Image();
+        await new Promise((resolve, reject) => {
+          img.onload = resolve;
+          img.onerror = reject;
+          img.src = url;
+        });
+        URL.revokeObjectURL(url);
+        const c = document.createElement("canvas");
+        c.width = img.naturalWidth || img.width;
+        c.height = img.naturalHeight || img.height;
+        c.getContext("2d").drawImage(img, 0, 0);
+        this.stillSource = c;
+        UI.setCapStatus(`已載入${label}（${c.width}×${c.height}），正在自動偵測盤面...`, "#38bdf8");
+        UI.syncRoiInputs();
+        UI.updateCapButtons();
+        this.autoDetectGrid();
+        await this.captureAndSync(true);
+        if (UI.activeTab === "adv") {
+          LiveAdvisor.setAdvNotice(`🖼️ 已載入${label}（${this.cols}×${this.rows}），獨立盤面與 Top-10 已同步更新！`, "#4ade80");
+        }
+      } catch (err) {
+        UI.setCapStatus(`載入${label}失敗: ${err.message || err}`, "#f87171");
+      }
+    },
+
     grabFrame() {
-      const vw = this.video.videoWidth;
-      const vh = this.video.videoHeight;
-      if (!vw || !vh) return null;
+      const src = this.getMediaSource();
+      if (!src) return null;
+      const vw = src.w;
+      const vh = src.h;
       if (this.offCanvas.width !== vw || this.offCanvas.height !== vh) {
         this.offCanvas.width = vw;
         this.offCanvas.height = vh;
       }
-      this.offCtx.drawImage(this.video, 0, 0, vw, vh);
+      this.offCtx.drawImage(src.el, 0, 0, vw, vh);
       return { vw, vh, ctx: this.offCtx };
     },
 
     getRoiPixels() {
-      const vw = this.video.videoWidth || 1920;
-      const vh = this.video.videoHeight || 1080;
+      const src = this.getMediaSource();
+      const vw = src ? src.w : 1920;
+      const vh = src ? src.h : 1080;
       return {
         vw,
         vh,
@@ -1430,8 +1473,9 @@
     },
 
     setRoiPixels(x, y, w, h) {
-      const vw = this.video.videoWidth || 1920;
-      const vh = this.video.videoHeight || 1080;
+      const src = this.getMediaSource();
+      const vw = src ? src.w : 1920;
+      const vh = src ? src.h : 1080;
       const cw = Util.clamp(w, 20, vw);
       const ch = Util.clamp(h, 20, vh);
       const cx = Util.clamp(x, 0, Math.max(0, vw - cw));
@@ -2521,15 +2565,16 @@
       ctx.fillStyle = "#0b1120";
       ctx.fillRect(0, 0, cw, ch);
 
-      const vw = this.video.videoWidth;
-      const vh = this.video.videoHeight;
-      if (!vw || !vh) {
+      const src = this.getMediaSource();
+      if (!src) {
         ctx.fillStyle = "#64748b";
         ctx.font = `${isModal ? 16 : 12}px sans-serif`;
         ctx.textAlign = "center";
-        ctx.fillText("尚未分享畫面（請先點擊「📡 開始分享螢幕」）", cw / 2, ch / 2);
+        ctx.fillText("尚未分享畫面（請點「📡 開始分享螢幕」或 Ctrl+V 貼上截圖）", cw / 2, ch / 2);
         return;
       }
+      const vw = src.w;
+      const vh = src.h;
 
       const useZoom = isModal && this.zoomRoi;
       let rx = 0;
@@ -2545,13 +2590,13 @@
         const sy = Math.max(0, p.y - padY);
         const sw = Math.min(vw - sx, p.w + padX * 2);
         const sh = Math.min(vh - sy, p.h + padY * 2);
-        ctx.drawImage(this.video, sx, sy, sw, sh, 0, 0, cw, ch);
+        ctx.drawImage(src.el, sx, sy, sw, sh, 0, 0, cw, ch);
         rx = ((p.x - sx) / sw) * cw;
         ry = ((p.y - sy) / sh) * ch;
         rw = (p.w / sw) * cw;
         rh = (p.h / sh) * ch;
       } else {
-        ctx.drawImage(this.video, 0, 0, cw, ch);
+        ctx.drawImage(src.el, 0, 0, cw, ch);
         rx = this.roi.x * cw;
         ry = this.roi.y * ch;
         rw = this.roi.w * cw;
@@ -4547,11 +4592,13 @@
           t32 && t32.probability === 1 &&
           t30 && t30.probability > 0 && t30.probability < 1
         );
-        const hintsPainted = this.hasCanvasNonEmptyPixels("myHints");
+        const hintsCanvasId = IS_STANDALONE ? "jsm-mirror-canvas" : "myHints";
+        if (IS_STANDALONE) LiveAdvisor.analyze(true);
+        const hintsPainted = this.hasCanvasNonEmptyPixels(hintsCanvasId);
 
-        // 等待 1.2 秒確認原版每秒定時器 checkBoard() 不會清空 myHints 提示層
+        // 等待 1.2 秒確認定時器不會清空提示層
         await Util.sleep(1200);
-        const hintsPersisted = this.hasCanvasNonEmptyPixels("myHints");
+        const hintsPersisted = this.hasCanvasNonEmptyPixels(hintsCanvasId);
 
         const allPass = Boolean(syncRes.ok && syncRes.valid && stateOk && solverOk && hintsPainted && hintsPersisted);
         log(`[${allPass ? "PASS" : "FAIL"}] 測試3 Analyser同步、重繪與求解驗收: ${syncRes.message}`);
@@ -5002,11 +5049,27 @@
             <div class="jp-title">⚡ JSM Pro Suite</div>
             <div class="jp-ver">v${SUITE_VERSION}</div>
           </div>
-          <div style="display:flex;align-items:center;gap:4px;">
+          <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
             <span id="jp-conn-badge" class="jp-pill" style="background:#451a03;color:#fbbf24;">偵測中...</span>
-            <button id="jp-float-btn" title="切換浮動可移動／自由縮放視窗" style="padding:4px 7px !important;font-size:11px !important;">🗗 浮動</button>
-            <button id="jp-full-btn" title="一鍵放大至全螢幕雙欄高清分析（按 ESC 還原）" style="padding:4px 7px !important;font-size:11px !important;">⛶ 全螢幕</button>
-            <button id="jp-close-btn" title="收合面板" style="padding:4px 8px !important;">✕</button>
+            ${
+              IS_STANDALONE
+                ? `<select id="jp-sa-board-preset" title="快速切換練習盤面尺寸" style="padding:3px 6px !important;font-size:11px !important;">
+                     <option value="30x16x99">30×16 (99雷)</option>
+                     <option value="16x16x40">16×16 (40雷)</option>
+                     <option value="9x9x10">9×9 (10雷)</option>
+                     <option value="100x100x3000">100×100 (3000雷)</option>
+                   </select>`
+                : ""
+            }
+            <button id="jp-open-ar-btn" class="jp-btn-purple" title="開啟方案A：實景AR疊加投影＋永遠置頂懸浮小窗(PiP)測試頁" style="padding:4px 7px !important;font-size:11px !important;">🎯 AR投影頁</button>
+            ${
+              IS_STANDALONE
+                ? `<button id="jp-open-orig-btn" title="開啟原版 JSMinesweeper 頁面" style="padding:4px 7px !important;font-size:11px !important;">原版</button>`
+                : `<button id="jp-open-pro-btn" title="開啟乾淨獨立全螢幕工作站 (pro.html)" style="padding:4px 7px !important;font-size:11px !important;">獨立頁</button>`
+            }
+            <button id="jp-float-btn" class="${IS_STANDALONE ? "jp-hidden" : ""}" title="切換浮動可移動／自由縮放視窗" style="padding:4px 7px !important;font-size:11px !important;">🗗 浮動</button>
+            <button id="jp-full-btn" class="${IS_STANDALONE ? "jp-hidden" : ""}" title="一鍵放大至全螢幕雙欄高清分析（按 ESC 還原）" style="padding:4px 7px !important;font-size:11px !important;">⛶ 全螢幕</button>
+            <button id="jp-close-btn" class="${IS_STANDALONE ? "jp-hidden" : ""}" title="收合面板" style="padding:4px 8px !important;">✕</button>
           </div>
         </div>
         <div class="jp-tabs">
@@ -5079,7 +5142,7 @@
                   <button id="jp-adv-zout" title="縮小盤面格子" style="padding:2px 6px !important;font-size:10px !important;">－</button>
                   <button id="jp-adv-zfit" title="重置為自動適應視窗大小" style="padding:2px 6px !important;font-size:10px !important;"><span id="jp-adv-zoom-lbl">自動</span></button>
                   <button id="jp-adv-zin" title="放大盤面格子（最高 56px/格）" style="padding:2px 6px !important;font-size:10px !important;">＋</button>
-                  <button id="jp-adv-full-btn" class="jp-btn-purple" title="切換全螢幕高清雙欄分析" style="padding:2px 7px !important;font-size:10px !important;">⛶ 全螢幕</button>
+                  <button id="jp-adv-full-btn" class="jp-btn-purple ${IS_STANDALONE ? "jp-hidden" : ""}" title="切換全螢幕高清雙欄分析" style="padding:2px 7px !important;font-size:10px !important;">⛶ 全螢幕</button>
                   <button id="jp-adv-refresh" style="padding:2px 7px !important;font-size:10px !important;">🔄 重算</button>
                   <button id="jp-adv-source" style="padding:2px 7px !important;font-size:10px !important;">原版盤面</button>
                 </div>
@@ -5220,10 +5283,12 @@
           <div id="jp-pane-cap" class="jp-pane jp-hidden" style="display:flex;flex-direction:column;gap:10px;">
             <div class="jp-card">
               <div class="jp-card-title"><span>📺 外部盤面擷取 ➔ 送入原版 JSM</span></div>
-              <div class="jp-grid-2">
-                <button id="jp-cap-share" class="jp-btn-blue">📡 開始分享螢幕</button>
+              <div class="jp-grid-3">
+                <button id="jp-cap-share" class="jp-btn-blue">📡 分享螢幕</button>
+                <button id="jp-cap-img-btn" class="jp-btn-purple" title="選擇截圖檔或直接按 Ctrl+V 貼上截圖">🖼️ 匯入截圖</button>
                 <button id="jp-cap-stop" class="jp-btn-red">⏹ 停止分享</button>
               </div>
+              <input id="jp-cap-img-file" type="file" accept="image/*" class="jp-hidden">
               <button id="jp-cap-open-modal" class="jp-btn-purple" style="width:100% !important;">🔍 開啟放大對齊與盤面編輯視窗（拖框 / 1px微調 / 學習色樣）</button>
               <div class="jp-grid-3">
                 <button id="jp-cap-auto" title="自動掃描全畫面找出棋盤位置與自訂欄×列數">🤖 自動辨識盤面</button>
@@ -5246,7 +5311,7 @@
                 <input id="jp-cap-tol" type="checkbox" checked> 啟用局部矛盾容錯（自動忽略游標誤判格）
               </label>
               <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
-                <input id="jp-cap-mirror-only" type="checkbox"> 🪞 僅顯示於「獨立盤面＋Top10推薦」（不覆蓋原版左側）
+                <input id="jp-cap-mirror-only" type="checkbox" ${IS_STANDALONE ? "checked" : ""}> 🪞 僅顯示於「獨立盤面＋Top10推薦」（不覆蓋原版左側）
               </label>
               <button id="jp-cap-goto-adv" class="jp-btn-blue" style="width:100% !important;">🧭 切至「推薦」分頁看即時獨立盤面與 Top-10 排行</button>
               <canvas id="jsm-cap-preview" width="380" height="220" style="width:100%;height:auto;border:1px solid #334155;border-radius:7px;cursor:crosshair;"></canvas>
@@ -5411,8 +5476,19 @@
       `;
       document.body.appendChild(modal);
 
+      if (IS_STANDALONE) {
+        this.layout.fullscreen = true;
+        this.layout.floating = false;
+        const saPreset = document.getElementById("jp-sa-board-preset");
+        const initB = JSMBridge.getBoard();
+        if (saPreset && initB) {
+          const k = `${initB.width}x${initB.height}x${initB.num_bombs}`;
+          if (Array.from(saPreset.options).some((o) => o.value === k)) saPreset.value = k;
+        }
+      }
       this.applyPanelLayout();
       this.bindEvents();
+      this.updateCapButtons();
       // 預設同步 Modern 首手必開空至原版 #gameTypeZero，確保外部擷取與開局第1步皆採最佳現代開局
       const nativeZero = document.getElementById("gameTypeZero");
       if (nativeZero) nativeZero.checked = Boolean(AutoRunner.openingZero);
@@ -5605,7 +5681,7 @@
       const advFullBtn = document.getElementById("jp-adv-full-btn");
       if (!root) return;
       const lay = this.layout;
-      const isFull = Boolean(lay.fullscreen);
+      const isFull = IS_STANDALONE || Boolean(lay.fullscreen);
       let effectiveW = 420;
 
       root.classList.toggle("jp-fullscreen", isFull);
@@ -5692,6 +5768,31 @@
     bindEvents() {
       const $ = (id) => document.getElementById(id);
 
+      if ($("jp-open-ar-btn")) {
+        $("jp-open-ar-btn").addEventListener("click", () => {
+          window.open("ar_test.html", "_blank");
+        });
+      }
+      if ($("jp-open-pro-btn")) {
+        $("jp-open-pro-btn").addEventListener("click", () => {
+          window.open("pro.html", "_blank");
+        });
+      }
+      if ($("jp-open-orig-btn")) {
+        $("jp-open-orig-btn").addEventListener("click", () => {
+          window.open("index.html?board=30x16x99", "_blank");
+        });
+      }
+      if ($("jp-sa-board-preset")) {
+        $("jp-sa-board-preset").addEventListener("change", async (e) => {
+          const [w, h, m] = String(e.target.value || "30x16x99").split("x").map(Number);
+          if (w && h && m && typeof window.__JSM_SA_SET_BOARD__ === "function") {
+            LiveAdvisor.clearExternalBoard();
+            await window.__JSM_SA_SET_BOARD__(w, h, m);
+            LiveAdvisor.analyze(true);
+          }
+        });
+      }
       $("jp-close-btn").addEventListener("click", () => {
         if (this.layout.fullscreen) {
           this.layout.fullscreen = false;
@@ -5876,33 +5977,74 @@
         this.updateCapButtons();
       });
       $("jp-adv-cap-modal").addEventListener("click", () => this.openCaptureModal(true));
-      $("jsm-mirror-canvas").addEventListener("click", (ev) => {
-        const res = LiveAdvisor.lastResult;
-        if (!res || !res.boardSnapshot) return;
+      const mirrorCanvasToXY = (ev, res) => {
         const c = $("jsm-mirror-canvas");
         const rect = c.getBoundingClientRect();
         const g = LiveAdvisor.mirrorGeom;
-        let x, y;
         if (g && g.ts > 0) {
           const rx = ((ev.clientX - rect.left) / rect.width) * g.cssW - g.padLeft;
           const ry = ((ev.clientY - rect.top) / rect.height) * g.cssH - g.padTop;
-          x = Util.clamp(Math.floor(rx / g.ts), 0, res.width - 1);
-          y = Util.clamp(Math.floor(ry / g.ts), 0, res.height - 1);
-        } else {
-          x = Util.clamp(Math.floor(((ev.clientX - rect.left) / rect.width) * res.width), 0, res.width - 1);
-          y = Util.clamp(Math.floor(((ev.clientY - rect.top) / rect.height) * res.height), 0, res.height - 1);
+          return {
+            x: Util.clamp(Math.floor(rx / g.ts), 0, res.width - 1),
+            y: Util.clamp(Math.floor(ry / g.ts), 0, res.height - 1)
+          };
         }
+        return {
+          x: Util.clamp(Math.floor(((ev.clientX - rect.left) / rect.width) * res.width), 0, res.width - 1),
+          y: Util.clamp(Math.floor(((ev.clientY - rect.top) / rect.height) * res.height), 0, res.height - 1)
+        };
+      };
+      $("jsm-mirror-canvas").addEventListener("click", (ev) => {
+        const res = LiveAdvisor.lastResult;
+        if (!res || !res.boardSnapshot) return;
+        const { x, y } = mirrorCanvasToXY(ev, res);
         LiveAdvisor.selectedCell = { x, y };
         LiveAdvisor.drawMirrorBoard();
         const t = res.boardSnapshot.getTileXY(x, y);
         const p = res.tileProbs ? res.tileProbs[t.index] : -1;
         const rec = (res.top10 || []).find((it) => it.x === x && it.y === y);
+        const playHint = !LiveAdvisor.externalBoard && !JSMBridge.isAnalyserMode() ? "（雙擊翻開／右鍵插旗）" : "";
         const tip = rec
           ? `選取 (${x},${y})：Top #${rec.rank} ${rec.actionText}｜安全 ${(rec.safety1 * 100).toFixed(1)}%｜${rec.step2Desc}`
           : t.isCovered()
-            ? `選取 (${x},${y})：${t.isFlagged() ? "已插旗" : "未開格"}${p >= 0 ? `｜安全率 ${(p * 100).toFixed(2)}%（雷率 ${((1 - p) * 100).toFixed(2)}%）` : ""}`
-            : `選取 (${x},${y})：已開數字 ${t.getValue()}`;
+            ? `選取 (${x},${y})：${t.isFlagged() ? "已插旗" : "未開格"}${p >= 0 ? `｜安全率 ${(p * 100).toFixed(2)}%（雷率 ${((1 - p) * 100).toFixed(2)}%）` : ""}${playHint}`
+            : `選取 (${x},${y})：已開數字 ${t.getValue()}${playHint}`;
         if ($("jp-adv-cell-tip")) $("jp-adv-cell-tip").textContent = tip;
+      });
+      $("jsm-mirror-canvas").addEventListener("dblclick", async (ev) => {
+        const res = LiveAdvisor.lastResult;
+        if (!res || !res.boardSnapshot || LiveAdvisor.externalBoard || JSMBridge.isAnalyserMode()) return;
+        const { x, y } = mirrorCanvasToXY(ev, res);
+        const b = JSMBridge.getBoard();
+        const api = JSMBridge.getApiHandles();
+        if (!b || !api.sendActionsMessage || b.isGameover()) return;
+        const lt = b.getTileXY(x, y);
+        if (!lt) return;
+        if (lt.isCovered()) {
+          if (lt.isFlagged()) return;
+          if (typeof b.isStarted === "function" && !b.isStarted()) b.setStarted();
+          try { if (typeof canvasLocked !== "undefined") canvasLocked = true; } catch (_) {}
+          await api.sendActionsMessage({ header: b.getMessageHeader(), actions: [{ index: lt.index, action: 1 }] });
+          setTimeout(() => LiveAdvisor.analyze(true), 80);
+        } else if (lt.getValue() > 0 && b.adjacentFlagsPlaced(lt) === lt.getValue()) {
+          try { if (typeof canvasLocked !== "undefined") canvasLocked = true; } catch (_) {}
+          await api.sendActionsMessage({ header: b.getMessageHeader(), actions: [{ index: lt.index, action: 3 }] });
+          setTimeout(() => LiveAdvisor.analyze(true), 80);
+        }
+      });
+      $("jsm-mirror-canvas").addEventListener("contextmenu", async (ev) => {
+        const res = LiveAdvisor.lastResult;
+        if (!res || !res.boardSnapshot || LiveAdvisor.externalBoard || JSMBridge.isAnalyserMode()) return;
+        ev.preventDefault();
+        const { x, y } = mirrorCanvasToXY(ev, res);
+        const b = JSMBridge.getBoard();
+        const api = JSMBridge.getApiHandles();
+        if (!b || !api.sendActionsMessage || b.isGameover()) return;
+        const lt = b.getTileXY(x, y);
+        if (!lt || !lt.isCovered()) return;
+        try { if (typeof canvasLocked !== "undefined") canvasLocked = true; } catch (_) {}
+        await api.sendActionsMessage({ header: b.getMessageHeader(), actions: [{ index: lt.index, action: 2 }] });
+        setTimeout(() => LiveAdvisor.analyze(true), 80);
       });
 
       document.querySelectorAll("#jsm-pro-root .jp-goal-btn").forEach((btn) => {
@@ -5964,6 +6106,30 @@
       });
 
       $("jp-cap-share").addEventListener("click", () => ScreenCapture.startShare());
+      $("jp-cap-img-btn").addEventListener("click", () => $("jp-cap-img-file").click());
+      $("jp-cap-img-file").addEventListener("change", (e) => {
+        const f = e.target.files && e.target.files[0];
+        if (f) ScreenCapture.loadImageBlob(f, `圖片 ${f.name}`);
+        e.target.value = "";
+      });
+      window.addEventListener(
+        "paste",
+        (ev) => {
+          const items = ev.clipboardData && ev.clipboardData.items;
+          if (!items) return;
+          for (const it of items) {
+            if (it.type && it.type.startsWith("image/")) {
+              const blob = it.getAsFile();
+              if (blob) {
+                ev.preventDefault();
+                ScreenCapture.loadImageBlob(blob, "剪貼簿截圖");
+              }
+              break;
+            }
+          }
+        },
+        listenerOpts
+      );
       $("jp-cap-stop").addEventListener("click", () => ScreenCapture.stopShare());
       $("jp-cap-open-modal").addEventListener("click", () => this.openCaptureModal(true));
       $("jp-cap-auto").addEventListener("click", () => ScreenCapture.autoDetectGrid());
@@ -6067,7 +6233,7 @@
             return;
           }
 
-          if (!ScreenCapture.modalOpen && ev.key === "Escape" && this.layout.fullscreen) {
+          if (!IS_STANDALONE && !ScreenCapture.modalOpen && ev.key === "Escape" && this.layout.fullscreen) {
             ev.preventDefault();
             ev.stopPropagation();
             this.layout.fullscreen = false;
@@ -6259,7 +6425,7 @@
         btn.classList.toggle("jp-btn-green", ScreenCapture.autoSync);
       }
       const advBar = document.getElementById("jp-adv-capbar");
-      if (advBar) advBar.classList.toggle("jp-hidden", !ScreenCapture.stream);
+      if (advBar) advBar.classList.toggle("jp-hidden", !ScreenCapture.stream && !ScreenCapture.stillSource);
       const advLoop = document.getElementById("jp-adv-cap-loop");
       if (advLoop) {
         advLoop.textContent = ScreenCapture.autoSync ? "🔄 即時(開)" : "🔄 即時(關)";

@@ -164,7 +164,8 @@
       const fastMode = Boolean(document.getElementById("fastPlay")?.checked);
       return {
         playStyle: getPlayStyleCode(),
-        fullProbability: Boolean(fullAnalysis),
+        fullProbability: true,
+        hardcore: false,
         guessPruning: true,
         fullBFDA: Boolean(fullAnalysis),
         verbose: false,

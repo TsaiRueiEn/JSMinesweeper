@@ -2,7 +2,7 @@
   "use strict";
 
   // JSMinesweeper Pro Suite (GitHub Pages) | Version: 2026.12.23-2338
-  const SUITE_VERSION = "2026.12.26-1706";
+  const SUITE_VERSION = "2026.12.26-1725";
   const IS_STANDALONE = Boolean(window.__JSM_PRO_STANDALONE__);
 
   // 支援熱更新：若頁面已載入舊版面板，先清理舊 DOM、事件與計時器再掛載新版
@@ -41,6 +41,7 @@
   console.info(`[JSM Pro Suite] Loaded v${SUITE_VERSION}`);
 
   const STORAGE_RECORDS = "jsm_pro_records_v2";
+  const STORAGE_ANALYSIS_HIST = "jsm_pro_analysis_history_v1";
   const STORAGE_CALIB = "jsm_pro_calib_v2";
   const STORAGE_PROFILES = "jsm_pro_color_profiles_v3";
   const STORAGE_LAYOUT = "jsm_pro_win_layout_v2";
@@ -1068,6 +1069,7 @@
       if (this.filterRange === "session") return this.records.slice(this.sessionStartIdx);
       if (this.filterRange === "10") return this.records.slice(-10);
       if (this.filterRange === "50") return this.records.slice(-50);
+      if (this.filterRange === "100") return this.records.slice(-100);
       return this.records;
     },
 
@@ -3881,6 +3883,9 @@
         // 終局狀態
         if (liveB.isGameover()) {
           const m = AutoRunner.readLiveMetrics(liveB);
+          if (source === "native" && typeof AnalysisStats !== "undefined") {
+            AnalysisStats.maybeRecordFinishedNative(liveB, m);
+          }
           const overRes = {
             valid: true,
             isOpening: false,
@@ -5016,6 +5021,177 @@
   };
 
   // ==========================================================================
+  // 4.6 分析模式最近 100 場統計 vs 理想跑盤基準對比（與 ar_test.html 共用紀錄）
+  // ==========================================================================
+  const AnalysisStats = {
+    range: "100",
+    lastRecordedBoardId: null,
+
+    IDEAL_BENCHMARKS: {
+      "30x16x99_zero_winrate": { wr: 56.1, prog: 85.1, effWon: 81.5, clicksWon: 213.1, note: "2,170 局實測 (3,3) 純盲掃" },
+      "30x16x99_zero_efficiency": { wr: 53.6, prog: 85.2, effWon: 116.5, clicksWon: 147.8, note: "500 局實測 (2,2) Safe Eff" },
+      "30x16x99_zero_speed": { wr: 50.5, prog: 82.0, effWon: 81.9, clicksWon: 209.5, note: "正中央快速推進實測" },
+      "30x16x99_safe_winrate": { wr: 41.5, prog: 71.0, effWon: 81.5, clicksWon: 214.0, note: "Classic (0,0) 純盲掃" },
+      "30x16x99_safe_efficiency": { wr: 39.5, prog: 70.5, effWon: 114.5, clicksWon: 151.0, note: "Classic Safe Eff" },
+      "30x16x99_safe_speed": { wr: 37.0, prog: 68.0, effWon: 81.5, clicksWon: 210.0, note: "Classic 快速推進" },
+      "16x16x40_zero_winrate": { wr: 88.9, prog: 97.8, effWon: 76.8, clicksWon: 83.5, note: "180 局中級實測" },
+      "16x16x40_zero_efficiency": { wr: 87.2, prog: 97.9, effWon: 114.5, clicksWon: 55.9, note: "180 局中級 Safe Eff" },
+      "16x16x40_zero_speed": { wr: 85.5, prog: 96.5, effWon: 77.5, clicksWon: 81.0, note: "中級快速推進" },
+      "9x9x10_zero_winrate": { wr: 97.0, prog: 99.7, effWon: 78.6, clicksWon: 18.8, note: "200 局初級實測" },
+      "9x9x10_zero_efficiency": { wr: 97.0, prog: 99.4, effWon: 108.3, clicksWon: 13.4, note: "200 局初級 Safe Eff" },
+      "9x9x10_zero_speed": { wr: 96.0, prog: 99.0, effWon: 79.0, clicksWon: 18.0, note: "初級快速推進" }
+    },
+
+    getIdealBaseline(w, h, m, isZero, mode) {
+      const k = `${w}x${h}x${m}_${isZero ? "zero" : "safe"}_${mode}`;
+      if (this.IDEAL_BENCHMARKS[k]) return this.IDEAL_BENCHMARKS[k];
+      const N = Math.max(25, w * h);
+      const d = Util.clamp(m / N, 0.05, 0.38);
+      const safeN = Math.max(1, N - m);
+      const baseWr = isZero
+        ? Util.clamp(0.99 - Math.pow(d / 0.20625, 2.2) * 0.433, 0.05, 0.995)
+        : Util.clamp(0.97 - Math.pow(d / 0.20625, 2.0) * 0.555, 0.03, 0.985);
+      const wrScale = safeN > 460 ? Math.pow(baseWr, Math.pow(safeN / 381, 0.85)) : baseWr;
+      const modeAdj = mode === "efficiency" ? 0.96 : mode === "speed" ? 0.92 : 1.0;
+      const wr = +(Util.clamp(wrScale * modeAdj, 0.01, 0.995) * 100).toFixed(1);
+      const prog = +(Util.clamp(wr / 100 + (1 - wr / 100) * 0.62, 0.1, 0.998) * 100).toFixed(1);
+      const effWon = mode === "efficiency" ? 114.0 : 80.0;
+      const clicksWon = +(Math.max(5, Math.round(safeN * 0.45)) / (effWon / 100)).toFixed(1);
+      return { wr, prog, effWon, clicksWon, note: `自訂 ${w}×${h} (${m}雷) 基準` };
+    },
+
+    load() {
+      return Util.loadJson(STORAGE_ANALYSIS_HIST, []);
+    },
+
+    record(entry) {
+      const list = this.load();
+      list.push({
+        ts: Date.now(),
+        source: entry.source || "pro",
+        boardKey: `${entry.width}x${entry.height}x${entry.mines}`,
+        width: entry.width,
+        height: entry.height,
+        mines: entry.mines,
+        openingZero: Boolean(entry.openingZero),
+        mode: entry.mode || LiveAdvisor.mode || "winrate",
+        won: Boolean(entry.won),
+        progress: Util.clamp(entry.progress || 0, 0, 1),
+        solved3BV: Number(entry.solved3BV || 0),
+        total3BV: Number(entry.total3BV || 0),
+        actions: Math.max(1, Number(entry.actions || 1)),
+        eff: Number(entry.eff || 0),
+        ms: Math.max(0, Math.round(entry.ms || 0))
+      });
+      if (list.length > 500) list.splice(0, list.length - 500);
+      Util.saveJson(STORAGE_ANALYSIS_HIST, list);
+      this.render();
+    },
+
+    maybeRecordFinishedNative(b, m) {
+      if (!b || !m || !m.gameover || AutoRunner.running) return;
+      if (m.boardId !== null && m.boardId === this.lastRecordedBoardId) return;
+      this.lastRecordedBoardId = m.boardId;
+      const totalSafe = Math.max(1, b.width * b.height - b.num_bombs);
+      const rev = b.tiles.reduce((acc, t) => acc + (!t.isCovered() ? 1 : 0), 0);
+      this.record({
+        source: IS_STANDALONE ? "pro" : "native",
+        width: b.width,
+        height: b.height,
+        mines: b.num_bombs,
+        openingZero: AutoRunner.openingZero,
+        mode: LiveAdvisor.mode,
+        won: Boolean(m.won),
+        progress: m.won ? 1 : Util.clamp(rev / totalSafe, 0, 1),
+        solved3BV: m.solved3BV,
+        total3BV: m.total3BV,
+        actions: Math.max(1, m.clicks),
+        eff: m.eff,
+        ms: 0
+      });
+    },
+
+    render() {
+      const tbody = document.getElementById("jp-an-cmp-body");
+      if (!tbody) return;
+      const b = JSMBridge.getBoard();
+      const w = b ? b.width : 30;
+      const h = b ? b.height : 16;
+      const m = b ? b.num_bombs : 99;
+      const curKey = `${w}x${h}x${m}`;
+      const all = this.load().filter((r) => r.boardKey === curKey);
+      const lim = this.range === "all" ? all.length : Number(this.range) || 100;
+      const list = all.slice(-lim);
+      const ideal = this.getIdealBaseline(w, h, m, AutoRunner.openingZero, LiveAdvisor.mode);
+
+      const subEl = document.getElementById("jp-an-cmp-sub");
+      if (subEl) {
+        subEl.textContent = `${w}×${h} (${m}雷) ・ ${list.length}/${this.range === "all" ? all.length : lim} 場 ・ 對比 ${ideal.note}`;
+      }
+
+      const n = list.length;
+      const wonList = list.filter((r) => r.won);
+      const wins = wonList.length;
+      const wr = n ? (wins / n) * 100 : NaN;
+      const effWon = wins ? (wonList.reduce((a, r) => a + (r.eff || 0), 0) / wins) * 100 : NaN;
+      const prog = n ? (list.reduce((a, r) => a + (r.progress || 0), 0) / n) * 100 : NaN;
+      const clkWon = wins ? wonList.reduce((a, r) => a + (r.actions || 0), 0) / wins : NaN;
+
+      let maxStreak = 0, curStreak = 0;
+      for (const r of list) {
+        if (r.won) { curStreak++; if (curStreak > maxStreak) maxStreak = curStreak; }
+        else curStreak = 0;
+      }
+
+      const fmtDelta = (val, idVal, unit, invert = false) => {
+        if (!Number.isFinite(val)) return `<span style="color:#64748b;">--</span>`;
+        const d = val - idVal;
+        const good = invert ? d <= 0.5 : d >= -0.5;
+        const bad = invert ? d >= 5 : d <= -5;
+        const col = good ? "#4ade80" : bad ? "#f87171" : "#38bdf8";
+        return `<span style="color:${col};font-weight:700;">${d >= 0 ? "+" : ""}${d.toFixed(1)}${unit}</span>`;
+      };
+
+      const rows = [
+        ["🏆 勝率", n ? `${wr.toFixed(1)}%` : "--", `${ideal.wr.toFixed(1)}%`, fmtDelta(wr, ideal.wr, "%")],
+        ["⚡ 勝局效率", wins ? `${effWon.toFixed(1)}%` : "--", `${ideal.effWon.toFixed(1)}%`, fmtDelta(effWon, ideal.effWon, "%")],
+        ["📈 場均進度", n ? `${prog.toFixed(1)}%` : "--", `${ideal.prog.toFixed(1)}%`, fmtDelta(prog, ideal.prog, "%")],
+        ["🖱 勝局步數", wins ? `${clkWon.toFixed(1)}步` : "--", `${ideal.clicksWon.toFixed(1)}步`, fmtDelta(clkWon, ideal.clicksWon, "步", true)]
+      ];
+      tbody.innerHTML = rows
+        .map(([lbl, act, idv, del]) => `<tr><td>${lbl}</td><td style="font-weight:800;color:#f8fafc;">${act}</td><td style="color:#94a3b8;">${idv}</td><td>${del}</td></tr>`)
+        .join("");
+
+      const footEl = document.getElementById("jp-an-cmp-foot");
+      if (footEl) {
+        footEl.textContent = n
+          ? `實績：${wins}勝 ${n - wins}負（最長 ${maxStreak} 連勝 / 目前 ${curStreak} 連勝）｜與 AR 投影頁自動共用紀錄`
+          : `尚無 ${curKey} 分析紀錄；在推薦頁完成對局或於 AR 投影頁遊玩即自動累計（也可手動點上方記勝/負）`;
+      }
+    },
+
+    exportCsv() {
+      const list = this.load();
+      const rows = [["timestamp", "source", "board", "opening", "mode", "won", "progress", "solved3BV", "total3BV", "actions", "efficiency", "ms"]];
+      for (const r of list) {
+        rows.push([
+          new Date(r.ts).toISOString(), r.source || "pro", r.boardKey,
+          r.openingZero ? "zero" : "safe", r.mode || "winrate", r.won ? 1 : 0,
+          (r.progress || 0).toFixed(4), r.solved3BV || 0, r.total3BV || 0,
+          r.actions || 0, (r.eff || 0).toFixed(4), r.ms || 0
+        ]);
+      }
+      const blob = new Blob([rows.map((x) => x.join(",")).join("\n")], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `jsm_analysis_100stats_${Date.now()}.csv`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  };
+
+  // ==========================================================================
   // 5. 一鍵自動驗收測試模組
   // ==========================================================================
   const SelfTest = {
@@ -5883,10 +6059,11 @@
                   <button id="jp-btn-clear" style="padding:3px 7px !important;font-size:11px !important;">🗑 清空</button>
                 </div>
               </div>
-              <div class="jp-grid-4">
+              <div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;">
                 <button class="jp-rng-btn" data-rng="session">本次</button>
                 <button class="jp-rng-btn" data-rng="10">近10</button>
                 <button class="jp-rng-btn" data-rng="50">近50</button>
+                <button class="jp-rng-btn" data-rng="100">近100</button>
                 <button class="jp-rng-btn jp-btn-blue" data-rng="all">全部</button>
               </div>
               <div class="jp-grid-4">
@@ -5895,6 +6072,33 @@
                 <div class="jp-stat"><div class="jp-stat-lbl">勝局均時</div><div id="jp-st-sec" class="jp-stat-val" style="color:#38bdf8;">0.0s</div></div>
                 <div class="jp-stat"><div class="jp-stat-lbl">場數</div><div id="jp-st-cnt" class="jp-stat-val">0</div></div>
               </div>
+            </div>
+
+            <div class="jp-card" style="border-color:#0284c7;">
+              <div class="jp-card-title" style="flex-wrap:wrap;gap:4px;">
+                <span>📊 分析模式近 100 場 vs 理想跑盤對比</span>
+                <div style="display:flex;gap:3px;">
+                  <button id="jp-an-win" class="jp-btn-green" style="padding:2px 6px !important;font-size:10px !important;">✅ 記勝</button>
+                  <button id="jp-an-loss" class="jp-btn-red" style="padding:2px 6px !important;font-size:10px !important;">💥 記負</button>
+                  <button id="jp-an-csv" style="padding:2px 6px !important;font-size:10px !important;">⬇ CSV</button>
+                  <button id="jp-an-clr" style="padding:2px 6px !important;font-size:10px !important;">🗑</button>
+                </div>
+              </div>
+              <div id="jp-an-cmp-sub" style="font-size:10.5px;color:#38bdf8;">30×16 (99雷) ・ 0/100 場</div>
+              <table class="jp-adv-table">
+                <thead>
+                  <tr>
+                    <th>項目</th>
+                    <th>近100場實績</th>
+                    <th>理想跑盤</th>
+                    <th>差距 Δ</th>
+                  </tr>
+                </thead>
+                <tbody id="jp-an-cmp-body">
+                  <tr><td colspan="4" style="text-align:center !important;color:#64748b !important;">載入中...</td></tr>
+                </tbody>
+              </table>
+              <div id="jp-an-cmp-foot" style="font-size:10.5px;color:#94a3b8;">與 AR 投影頁自動共用紀錄</div>
             </div>
           </div>
 
@@ -6714,6 +6918,29 @@
       $("jp-btn-csv").addEventListener("click", () => AutoRunner.exportCsv());
       $("jp-btn-clear").addEventListener("click", () => AutoRunner.clearRecords());
 
+      const manualAnRec = (won) => {
+        const b = JSMBridge.getBoard();
+        const m = b ? AutoRunner.readLiveMetrics(b) : null;
+        const w = b ? b.width : 30, h = b ? b.height : 16, mines = b ? b.num_bombs : 99;
+        const rev = b ? b.tiles.reduce((acc, t) => acc + (!t.isCovered() ? 1 : 0), 0) : 0;
+        AnalysisStats.record({
+          source: IS_STANDALONE ? "pro" : "native",
+          width: w, height: h, mines,
+          openingZero: AutoRunner.openingZero, mode: LiveAdvisor.mode,
+          won,
+          progress: won ? 1 : Util.clamp(rev / Math.max(1, w * h - mines), 0, 1),
+          solved3BV: m ? m.solved3BV : 0,
+          total3BV: m ? m.total3BV : 0,
+          actions: m && m.clicks > 0 ? m.clicks : 1,
+          eff: m ? m.eff : 0,
+          ms: 0
+        });
+      };
+      if ($("jp-an-win")) $("jp-an-win").addEventListener("click", () => manualAnRec(true));
+      if ($("jp-an-loss")) $("jp-an-loss").addEventListener("click", () => manualAnRec(false));
+      if ($("jp-an-csv")) $("jp-an-csv").addEventListener("click", () => AnalysisStats.exportCsv());
+      if ($("jp-an-clr")) $("jp-an-clr").addEventListener("click", () => { Util.saveJson(STORAGE_ANALYSIS_HIST, []); AnalysisStats.render(); });
+
       document.querySelectorAll("#jsm-pro-root .jp-rng-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
           AutoRunner.filterRange = btn.dataset.rng;
@@ -7034,6 +7261,7 @@
       s("jp-st-eff", Util.fmtPct(avgEff));
       s("jp-st-sec", wins > 0 ? Util.fmtSec(avgWinMs) : "0.0s");
       s("jp-st-cnt", String(total));
+      if (typeof AnalysisStats !== "undefined") AnalysisStats.render();
     },
 
     updateCapButtons() {
@@ -7086,7 +7314,7 @@
   };
   window.__JSM_PRO_CLEANUP__ = cleanupAll;
   window.__JSM_PRO_SUITE_CLEANUP__ = cleanupAll;
-  window.__JSM_PRO_API__ = { ScreenCapture, LiveAdvisor, JSMBridge, AutoRunner, UI, Util };
+  window.__JSM_PRO_API__ = { ScreenCapture, LiveAdvisor, JSMBridge, AutoRunner, AnalysisStats, UI, Util };
 
   // ==========================================================================
   // 7. 安全啟動入口

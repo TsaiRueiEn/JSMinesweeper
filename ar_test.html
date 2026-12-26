@@ -630,6 +630,106 @@
     .ar-grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
     .ar-lbl-xs { font-size: 10.5px; color: var(--muted); margin-bottom: 2px; }
 
+    /* ── 近 100 場分析統計 vs 理想跑盤對比儀表板 ── */
+    .ar-stats-panel {
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(circle at 30% 0%, #0e1a33 0%, #060b16 70%);
+      overflow-y: auto;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      z-index: 15;
+    }
+    .ar-stats-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .ar-cmp-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    @media (max-width: 760px) {
+      .ar-cmp-grid { grid-template-columns: 1fr; }
+    }
+    .ar-cmp-card {
+      background: rgba(15, 23, 42, 0.88);
+      border: 1px solid var(--border);
+      border-radius: 13px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .ar-cmp-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .ar-cmp-lbl { font-size: 12px; font-weight: 700; color: #cbd5e1; }
+    .ar-delta {
+      font-size: 11px;
+      font-weight: 800;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #1e293b;
+      color: #94a3b8;
+    }
+    .ar-delta.pos { background: rgba(20, 83, 45, 0.7); color: #86efac; }
+    .ar-delta.neg { background: rgba(127, 29, 29, 0.65); color: #fca5a5; }
+    .ar-delta.neu { background: rgba(30, 58, 138, 0.6); color: #93c5fd; }
+    .ar-cmp-nums {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .ar-cmp-actual { font-size: 22px; font-weight: 900; color: #f8fafc; letter-spacing: -0.3px; }
+    .ar-cmp-ideal { font-size: 12px; color: var(--muted); font-weight: 600; }
+    .ar-bar-pair { display: flex; flex-direction: column; gap: 4px; }
+    .ar-bar-row { display: flex; align-items: center; gap: 6px; font-size: 10.5px; color: var(--muted); }
+    .ar-bar-track { flex: 1; height: 6px; background: #0f172a; border-radius: 99px; overflow: hidden; border: 1px solid rgba(148,163,184,0.12); }
+    .ar-bar-fill { height: 100%; border-radius: 99px; transition: width 0.25s ease; }
+    .ar-diag-box {
+      background: linear-gradient(135deg, rgba(14, 116, 144, 0.18), rgba(76, 29, 149, 0.2));
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      border-radius: 12px;
+      padding: 11px 14px;
+      font-size: 12px;
+      color: #e2e8f0;
+      line-height: 1.55;
+    }
+    .ar-streak-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 3px;
+      padding: 8px 10px;
+      background: rgba(8, 13, 26, 0.85);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    .ar-wl-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 3px;
+      background: #334155;
+    }
+    .ar-wl-dot.w { background: #22c55e; }
+    .ar-wl-dot.l { background: #ef4444; }
+    .ar-hist-wrap {
+      max-height: 220px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: rgba(8, 13, 26, 0.85);
+    }
+
     .hidden { display: none !important; }
   </style>
 </head>
@@ -666,6 +766,7 @@
             <button id="ar-view-ar" class="active" data-view="ar">🎯 實景投影</button>
             <button id="ar-view-mirror" data-view="mirror">🪞 純淨盤面</button>
             <button id="ar-view-calib" data-view="calib">✂️ 調整對齊</button>
+            <button id="ar-view-stats" data-view="stats">📊 100場對比 <span id="ar-stats-cnt-pill" style="opacity:0.85;">(0)</span></button>
           </div>
 
           <div class="ar-stage-tools">
@@ -771,6 +872,135 @@
                 <button id="ar-wel-share" class="btn-primary">📡 選擇遊戲視窗開始</button>
                 <button id="ar-wel-sim" class="btn-green">🎮 免設定・用內建踩地雷體驗</button>
               </div>
+            </div>
+          </div>
+
+          <!-- 📊 分析模式最近 100 場 vs 理想跑盤對比面板 -->
+          <div id="ar-stats-panel" class="ar-stats-panel hidden">
+            <div class="ar-stats-head">
+              <div>
+                <div style="font-size:16px;font-weight:800;color:#f8fafc;">📊 分析模式近 100 場實績 vs 理想跑盤基準</div>
+                <div id="ar-stats-sub" style="font-size:11.5px;color:#94a3b8;margin-top:2px;">基準：30×16 (99雷) ・ Modern 開空 ・ 穩贏優先（同核心求解器 2,170 局實測理想基準）</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                <select id="ar-stats-range" style="font-size:11.5px;padding:4px 8px;">
+                  <option value="100" selected>最近 100 場</option>
+                  <option value="50">最近 50 場</option>
+                  <option value="20">最近 20 場</option>
+                  <option value="all">全部紀錄</option>
+                </select>
+                <select id="ar-stats-scope" style="font-size:11.5px;padding:4px 8px;">
+                  <option value="match" selected>僅同盤面尺寸</option>
+                  <option value="all">全部盤面合併</option>
+                </select>
+                <button id="ar-rec-win" class="btn-sm btn-green" title="手動將目前局勢記錄為 1 場勝局">✅ 記勝</button>
+                <button id="ar-rec-loss" class="btn-sm btn-red" title="手動將目前局勢記錄為 1 場敗局">💥 記負</button>
+                <button id="ar-rec-undo" class="btn-sm btn-ghost" title="刪除最新一筆紀錄">↩ 刪上筆</button>
+                <button id="ar-rec-csv" class="btn-sm btn-ghost">⬇ CSV</button>
+                <button id="ar-rec-clear" class="btn-sm btn-ghost">🗑 清空</button>
+              </div>
+            </div>
+
+            <!-- 4 張核心對比卡片 -->
+            <div class="ar-cmp-grid">
+              <div class="ar-cmp-card">
+                <div class="ar-cmp-top">
+                  <span class="ar-cmp-lbl">🏆 勝率對比</span>
+                  <span id="ar-cmp-wr-delta" class="ar-delta">--</span>
+                </div>
+                <div class="ar-cmp-nums">
+                  <span id="ar-cmp-wr-act" class="ar-cmp-actual" style="color:#fbbf24;">--</span>
+                  <span id="ar-cmp-wr-id" class="ar-cmp-ideal">理想：56.1%</span>
+                </div>
+                <div class="ar-bar-pair">
+                  <div class="ar-bar-row"><span style="width:28px;">你的</span><div class="ar-bar-track"><div id="ar-bar-wr-act" class="ar-bar-fill" style="width:0%;background:#fbbf24;"></div></div></div>
+                  <div class="ar-bar-row"><span style="width:28px;">理想</span><div class="ar-bar-track"><div id="ar-bar-wr-id" class="ar-bar-fill" style="width:56%;background:#38bdf8;"></div></div></div>
+                </div>
+                <div id="ar-cmp-wr-note" style="font-size:10.5px;color:#94a3b8;">尚無完成場次，玩完一局會自動記錄（或按上方手動記錄）</div>
+              </div>
+
+              <div class="ar-cmp-card">
+                <div class="ar-cmp-top">
+                  <span class="ar-cmp-lbl">⚡ 勝局效率對比 (3BV ÷ 步數)</span>
+                  <span id="ar-cmp-eff-delta" class="ar-delta">--</span>
+                </div>
+                <div class="ar-cmp-nums">
+                  <span id="ar-cmp-eff-act" class="ar-cmp-actual" style="color:#4ade80;">--</span>
+                  <span id="ar-cmp-eff-id" class="ar-cmp-ideal">理想：116.5%</span>
+                </div>
+                <div class="ar-bar-pair">
+                  <div class="ar-bar-row"><span style="width:28px;">你的</span><div class="ar-bar-track"><div id="ar-bar-eff-act" class="ar-bar-fill" style="width:0%;background:#4ade80;"></div></div></div>
+                  <div class="ar-bar-row"><span style="width:28px;">理想</span><div class="ar-bar-track"><div id="ar-bar-eff-id" class="ar-bar-fill" style="width:77%;background:#38bdf8;"></div></div></div>
+                </div>
+                <div id="ar-cmp-eff-note" style="font-size:10.5px;color:#94a3b8;">全場均效 -- ｜ 勝局 ≥115%：--</div>
+              </div>
+
+              <div class="ar-cmp-card">
+                <div class="ar-cmp-top">
+                  <span class="ar-cmp-lbl">📈 場均完成進度對比</span>
+                  <span id="ar-cmp-prog-delta" class="ar-delta">--</span>
+                </div>
+                <div class="ar-cmp-nums">
+                  <span id="ar-cmp-prog-act" class="ar-cmp-actual" style="color:#38bdf8;">--</span>
+                  <span id="ar-cmp-prog-id" class="ar-cmp-ideal">理想：85.1%</span>
+                </div>
+                <div class="ar-bar-pair">
+                  <div class="ar-bar-row"><span style="width:28px;">你的</span><div class="ar-bar-track"><div id="ar-bar-prog-act" class="ar-bar-fill" style="width:0%;background:#38bdf8;"></div></div></div>
+                  <div class="ar-bar-row"><span style="width:28px;">理想</span><div class="ar-bar-track"><div id="ar-bar-prog-id" class="ar-bar-fill" style="width:85%;background:#a78bfa;"></div></div></div>
+                </div>
+                <div id="ar-cmp-prog-note" style="font-size:10.5px;color:#94a3b8;">敗局平均推進深度 --</div>
+              </div>
+
+              <div class="ar-cmp-card">
+                <div class="ar-cmp-top">
+                  <span class="ar-cmp-lbl">🖱 勝局平均步數 & 連勝</span>
+                  <span id="ar-cmp-clk-delta" class="ar-delta">--</span>
+                </div>
+                <div class="ar-cmp-nums">
+                  <span id="ar-cmp-clk-act" class="ar-cmp-actual" style="color:#e2e8f0;">--</span>
+                  <span id="ar-cmp-clk-id" class="ar-cmp-ideal">理想：148 步</span>
+                </div>
+                <div class="ar-bar-pair">
+                  <div class="ar-bar-row"><span style="width:28px;">你的</span><div class="ar-bar-track"><div id="ar-bar-clk-act" class="ar-bar-fill" style="width:0%;background:#c084fc;"></div></div></div>
+                  <div class="ar-bar-row"><span style="width:28px;">理想</span><div class="ar-bar-track"><div id="ar-bar-clk-id" class="ar-bar-fill" style="width:65%;background:#38bdf8;"></div></div></div>
+                </div>
+                <div id="ar-cmp-streak-note" style="font-size:10.5px;color:#94a3b8;">最長連勝：0 ｜ 目前連勝：0 ｜ 勝局均時：--</div>
+              </div>
+            </div>
+
+            <!-- AI 差距診斷與勝敗走勢條 -->
+            <div id="ar-stats-diag" class="ar-diag-box">
+              🧠 <strong>差距診斷</strong>：完成第 1 場分析對局後（內建模擬或外部螢幕分享皆自動記錄），這裡會即時比對你的近 100 場實績與理想跑盤的差距、運氣標準差與效率改善建議。
+            </div>
+
+            <div>
+              <div style="display:flex;align-items:center;justify-content:space-between;font-size:11.5px;color:#94a3b8;margin-bottom:5px;">
+                <span>近期勝負走勢（綠=勝 / 紅=負，最多顯示近 100 場）</span>
+                <span id="ar-stats-sample-lbl">0 / 100 場</span>
+              </div>
+              <div id="ar-streak-strip" class="ar-streak-strip">
+                <span style="font-size:11px;color:#64748b;">尚無紀錄</span>
+              </div>
+            </div>
+
+            <div class="ar-hist-wrap">
+              <table class="ar-table">
+                <thead>
+                  <tr>
+                    <th style="width:34px;">#</th>
+                    <th style="width:64px;">時間</th>
+                    <th style="width:74px;">盤面</th>
+                    <th style="width:52px;">結果</th>
+                    <th style="width:54px;">進度</th>
+                    <th style="width:62px;">效率</th>
+                    <th>3BV / 步數 / 模式</th>
+                    <th style="width:52px;">耗時</th>
+                  </tr>
+                </thead>
+                <tbody id="ar-hist-tbody">
+                  <tr><td colspan="8" style="text-align:center;color:#64748b;padding:16px;">開始遊戲後完成每一局將自動入庫統計（與獨立工作站 pro.html 共用紀錄）</td></tr>
+                </tbody>
+              </table>
             </div>
           </div>
         </div>
@@ -957,6 +1187,44 @@
 
       const STORAGE_ROI = "jsm_ar_roi_v2";
       const STORAGE_PROFILES = "jsm_pro_color_profiles_v3";
+      const STORAGE_ANALYSIS_HIST = "jsm_pro_analysis_history_v1";
+
+      // 實測同核心求解器理想跑盤基準（Expert 2,170 局 / Safe Eff 500 局 / 中級 180 局 / 初級 200 局實測）
+      const IDEAL_BENCHMARKS = {
+        "30x16x99_zero_winrate": { wr: 56.1, prog: 85.1, effWon: 81.5, effAll: 80.8, clicksWon: 213.1, note: "2,170 局實測 (3,3) 純盲掃" },
+        "30x16x99_zero_efficiency": { wr: 53.6, prog: 85.2, effWon: 116.5, effAll: 113.0, clicksWon: 147.8, note: "500 局實測 (2,2) Safe Eff" },
+        "30x16x99_zero_speed": { wr: 50.5, prog: 82.0, effWon: 81.9, effAll: 81.4, clicksWon: 209.5, note: "正中央快速推進實測" },
+        "30x16x99_safe_winrate": { wr: 41.5, prog: 71.0, effWon: 81.5, effAll: 79.8, clicksWon: 214.0, note: "Classic (0,0) 純盲掃基準" },
+        "30x16x99_safe_efficiency": { wr: 39.5, prog: 70.5, effWon: 114.5, effAll: 110.2, clicksWon: 151.0, note: "Classic Safe Eff 基準" },
+        "30x16x99_safe_speed": { wr: 37.0, prog: 68.0, effWon: 81.5, effAll: 80.0, clicksWon: 210.0, note: "Classic 快速推進基準" },
+        "16x16x40_zero_winrate": { wr: 88.9, prog: 97.8, effWon: 76.8, effAll: 76.3, clicksWon: 83.5, note: "180 局中級 (3,3) 實測" },
+        "16x16x40_zero_efficiency": { wr: 87.2, prog: 97.9, effWon: 114.5, effAll: 112.7, clicksWon: 55.9, note: "180 局中級 Safe Eff 實測" },
+        "16x16x40_zero_speed": { wr: 85.5, prog: 96.5, effWon: 77.5, effAll: 77.0, clicksWon: 81.0, note: "中級快速推進基準" },
+        "9x9x10_zero_winrate": { wr: 97.0, prog: 99.7, effWon: 78.6, effAll: 78.4, clicksWon: 18.8, note: "200 局初級實測" },
+        "9x9x10_zero_efficiency": { wr: 97.0, prog: 99.4, effWon: 108.3, effAll: 107.6, clicksWon: 13.4, note: "200 局初級 Safe Eff 實測" },
+        "9x9x10_zero_speed": { wr: 96.0, prog: 99.0, effWon: 79.0, effAll: 78.5, clicksWon: 18.0, note: "初級快速推進基準" }
+      };
+
+      function getIdealBaseline(w, h, m, isZero, mode) {
+        const gType = isZero ? "zero" : "safe";
+        const k = `${w}x${h}x${m}_${gType}_${mode}`;
+        if (IDEAL_BENCHMARKS[k]) return IDEAL_BENCHMARKS[k];
+        const N = Math.max(25, w * h);
+        const d = clamp(m / N, 0.05, 0.38);
+        const safeN = Math.max(1, N - m);
+        const baseWr = isZero
+          ? clamp(0.99 - Math.pow(d / 0.20625, 2.2) * 0.433, 0.05, 0.995)
+          : clamp(0.97 - Math.pow(d / 0.20625, 2.0) * 0.555, 0.03, 0.985);
+        const wrScale = safeN > 460 ? Math.pow(baseWr, Math.pow(safeN / 381, 0.85)) : baseWr;
+        const modeAdj = mode === "efficiency" ? 0.96 : mode === "speed" ? 0.92 : 1.0;
+        const wr = +(clamp(wrScale * modeAdj, 0.01, 0.995) * 100).toFixed(1);
+        const prog = +(clamp(wr / 100 + (1 - wr / 100) * 0.62, 0.1, 0.998) * 100).toFixed(1);
+        const effWon = mode === "efficiency" ? 114.0 : 80.0;
+        const effAll = mode === "efficiency" ? 110.5 : 79.2;
+        const est3BV = Math.max(5, Math.round(safeN * 0.45));
+        const clicksWon = +(est3BV / (effWon / 100)).toFixed(1);
+        return { wr, prog, effWon, effAll, clicksWon, note: `自訂 ${w}×${h} (${m}雷) 模型基準` };
+      }
 
       const $ = (id) => document.getElementById(id);
       const clamp = (v, lo, hi) => {
@@ -1213,6 +1481,12 @@
         healedCellCount: 0,
         trackedActions: 0,
         trackedBaselineMidGame: false,
+        gameStartTs: 0,
+        gameRecorded: false,
+        activeGameSnap: null,
+        history: loadJson(STORAGE_ANALYSIS_HIST, []),
+        statsRange: "100",
+        statsScope: "match",
         lastAnomalies: new Set(),
         lastFitScore: 0,
         lastSig: "",
@@ -1241,6 +1515,7 @@
 
           this.bindEvents();
           this.updateSourceUI();
+          this.renderStatsPanel();
           this.renderMainCanvas();
 
           setInterval(() => {
@@ -1371,10 +1646,212 @@
           this.healedCellCount = 0;
           this.trackedActions = 0;
           this.trackedBaselineMidGame = false;
+          this.gameStartTs = 0;
+          this.gameRecorded = false;
+          this.activeGameSnap = null;
           this.lastValidResult = null;
           this.lastSig = "";
           const sp = $("ar-shield-pill");
           if (sp) sp.classList.add("hidden");
+        },
+
+        // =====================================================================
+        // 2.5 分析模式最近 100 場自動紀錄 ＋ 理想跑盤對比引擎（與 pro.html 共用儲存）
+        // =====================================================================
+        recordAnalysisGame(entry) {
+          if (!entry) return;
+          const rec = {
+            ts: Date.now(),
+            source: entry.source || (SimGame.active ? "sim" : "ar"),
+            boardKey: `${entry.width}x${entry.height}x${entry.mines}`,
+            width: entry.width,
+            height: entry.height,
+            mines: entry.mines,
+            openingZero: Boolean(entry.openingZero),
+            mode: entry.mode || this.mode,
+            won: Boolean(entry.won),
+            progress: clamp(entry.progress || 0, 0, 1),
+            solved3BV: Number(entry.solved3BV || 0),
+            total3BV: Number(entry.total3BV || 0),
+            actions: Math.max(1, Number(entry.actions || 1)),
+            eff: Number(entry.eff || 0),
+            ms: Math.max(0, Math.round(entry.ms || 0))
+          };
+          this.history.push(rec);
+          if (this.history.length > 500) this.history.splice(0, this.history.length - 500);
+          saveJson(STORAGE_ANALYSIS_HIST, this.history);
+          this.gameRecorded = true;
+          this.renderStatsPanel();
+          const tag = rec.won ? "✅ 勝局" : "💥 敗局";
+          this.setStageTip(`📝 已自動記錄分析對局（${tag}｜進度 ${(rec.progress * 100).toFixed(0)}%｜效率 ${(rec.eff * 100).toFixed(1)}%｜共 ${this.history.length} 場）`, rec.won ? "#86efac" : "#fda4af");
+        },
+
+        renderStatsPanel() {
+          const cntPill = $("ar-stats-cnt-pill");
+          if (cntPill) cntPill.textContent = `(${Math.min(100, this.history.length)})`;
+
+          const curKey = `${this.cols}x${this.rows}x${this.mines}`;
+          const filteredAll = this.statsScope === "match"
+            ? this.history.filter((r) => r.boardKey === curKey)
+            : this.history.slice();
+          const lim = this.statsRange === "all" ? filteredAll.length : Number(this.statsRange) || 100;
+          const list = filteredAll.slice(-lim);
+
+          const ideal = getIdealBaseline(this.cols, this.rows, this.mines, this.openingZero, this.mode);
+          const modeLbl = this.mode === "efficiency" ? "省步高效" : this.mode === "speed" ? "極速推進" : "穩贏優先";
+          const ruleLbl = this.openingZero ? "Modern 首手開空" : "Classic 首手安全";
+          if ($("ar-stats-sub")) {
+            $("ar-stats-sub").textContent = `對比基準：${this.cols}×${this.rows} (${this.mines}雷) ・ ${ruleLbl} ・ ${modeLbl}（${ideal.note}）`;
+          }
+          if ($("ar-stats-sample-lbl")) {
+            $("ar-stats-sample-lbl").textContent = `${list.length} / ${this.statsRange === "all" ? Math.max(list.length, 100) : lim} 場`;
+          }
+
+          const setDelta = (id, diff, unit, invertGood = false) => {
+            const el = $(id);
+            if (!el) return;
+            if (!Number.isFinite(diff)) { el.textContent = "--"; el.className = "ar-delta"; return; }
+            const sign = diff >= 0 ? "+" : "";
+            el.textContent = `${sign}${diff.toFixed(1)}${unit}`;
+            const good = invertGood ? diff <= 0.5 : diff >= -0.5;
+            const bad = invertGood ? diff >= 5 : diff <= -5;
+            el.className = "ar-delta " + (good ? "pos" : bad ? "neg" : "neu");
+          };
+
+          const n = list.length;
+          const wonList = list.filter((r) => r.won);
+          const lossList = list.filter((r) => !r.won);
+          const wins = wonList.length;
+
+          $("ar-cmp-wr-id").textContent = `理想：${ideal.wr.toFixed(1)}%`;
+          $("ar-cmp-eff-id").textContent = `理想：${ideal.effWon.toFixed(1)}%`;
+          $("ar-cmp-prog-id").textContent = `理想：${ideal.prog.toFixed(1)}%`;
+          $("ar-cmp-clk-id").textContent = `理想：${ideal.clicksWon.toFixed(1)} 步`;
+          $("ar-bar-wr-id").style.width = `${clamp(ideal.wr, 0, 100)}%`;
+          $("ar-bar-eff-id").style.width = `${clamp((ideal.effWon / 150) * 100, 0, 100)}%`;
+          $("ar-bar-prog-id").style.width = `${clamp(ideal.prog, 0, 100)}%`;
+          $("ar-bar-clk-id").style.width = `${clamp((ideal.clicksWon / Math.max(ideal.clicksWon * 1.4, 30)) * 100, 10, 100)}%`;
+
+          if (n === 0) {
+            $("ar-cmp-wr-act").textContent = "--";
+            $("ar-cmp-eff-act").textContent = "--";
+            $("ar-cmp-prog-act").textContent = "--";
+            $("ar-cmp-clk-act").textContent = "--";
+            $("ar-bar-wr-act").style.width = "0%";
+            $("ar-bar-eff-act").style.width = "0%";
+            $("ar-bar-prog-act").style.width = "0%";
+            $("ar-bar-clk-act").style.width = "0%";
+            setDelta("ar-cmp-wr-delta", NaN, "%");
+            setDelta("ar-cmp-eff-delta", NaN, "%");
+            setDelta("ar-cmp-prog-delta", NaN, "%");
+            setDelta("ar-cmp-clk-delta", NaN, "步");
+            $("ar-cmp-wr-note").textContent = "尚無符合條件的完成場次（內建試玩或外部擷取完局自動記錄，也可按右上手動記勝/負）";
+            $("ar-cmp-eff-note").textContent = "全場均效 -- ｜ 勝局 ≥115%：--";
+            $("ar-cmp-prog-note").textContent = "敗局平均推進深度 --";
+            $("ar-cmp-streak-note").textContent = "最長連勝：0 ｜ 目前連勝：0 ｜ 勝局均時：--";
+            $("ar-streak-strip").innerHTML = `<span style="font-size:11px;color:#64748b;">尚無紀錄</span>`;
+            $("ar-hist-tbody").innerHTML = `<tr><td colspan="8" style="text-align:center;color:#64748b;padding:16px;">尚未有對局紀錄</td></tr>`;
+            $("ar-stats-diag").innerHTML = `🧠 <strong>差距診斷</strong>：完成對局後，這裡會自動對比你的近 100 場實績與理想跑盤基準（勝率 ${ideal.wr}%、勝局效率 ${ideal.effWon}%、進度 ${ideal.prog}%）。`;
+            return;
+          }
+
+          const wrPct = (wins / n) * 100;
+          const avgProgPct = (list.reduce((a, r) => a + (r.progress || 0), 0) / n) * 100;
+          const avgLossProgPct = lossList.length ? (lossList.reduce((a, r) => a + (r.progress || 0), 0) / lossList.length) * 100 : 0;
+          const avgEffAllPct = (list.reduce((a, r) => a + (r.eff || 0), 0) / n) * 100;
+          const avgEffWonPct = wins ? (wonList.reduce((a, r) => a + (r.eff || 0), 0) / wins) * 100 : 0;
+          const eff115Cnt = wonList.filter((r) => (r.eff || 0) >= 1.15).length;
+          const eff120Cnt = wonList.filter((r) => (r.eff || 0) >= 1.2).length;
+          const avgClkWon = wins ? wonList.reduce((a, r) => a + (r.actions || 0), 0) / wins : 0;
+          const avgMsWon = wins ? wonList.reduce((a, r) => a + (r.ms || 0), 0) / wins : 0;
+
+          let maxStreak = 0, curStreak = 0;
+          for (const r of list) {
+            if (r.won) { curStreak++; if (curStreak > maxStreak) maxStreak = curStreak; }
+            else curStreak = 0;
+          }
+
+          const wrDiff = wrPct - ideal.wr;
+          const effDiff = wins ? avgEffWonPct - ideal.effWon : NaN;
+          const progDiff = avgProgPct - ideal.prog;
+          const clkDiff = wins ? avgClkWon - ideal.clicksWon : NaN;
+          const p0 = clamp(ideal.wr / 100, 0.01, 0.99);
+          const sePct = Math.sqrt((p0 * (1 - p0)) / Math.max(1, n)) * 100;
+
+          $("ar-cmp-wr-act").textContent = `${wrPct.toFixed(1)}%`;
+          $("ar-bar-wr-act").style.width = `${clamp(wrPct, 0, 100)}%`;
+          setDelta("ar-cmp-wr-delta", wrDiff, "%");
+          $("ar-cmp-wr-note").textContent = `${wins} 勝 ${n - wins} 負（${n} 場；樣本自然波動 ±${(sePct * 1.96).toFixed(1)}%）`;
+
+          $("ar-cmp-eff-act").textContent = wins ? `${avgEffWonPct.toFixed(1)}%` : `${avgEffAllPct.toFixed(1)}%`;
+          $("ar-bar-eff-act").style.width = `${clamp(((wins ? avgEffWonPct : avgEffAllPct) / 150) * 100, 0, 100)}%`;
+          setDelta("ar-cmp-eff-delta", effDiff, "%");
+          $("ar-cmp-eff-note").textContent = `全場均效 ${avgEffAllPct.toFixed(1)}% ｜ 勝局 ≥115%：${wins ? Math.round((eff115Cnt / wins) * 100) : 0}%（≥120%：${wins ? Math.round((eff120Cnt / wins) * 100) : 0}%）`;
+
+          $("ar-cmp-prog-act").textContent = `${avgProgPct.toFixed(1)}%`;
+          $("ar-bar-prog-act").style.width = `${clamp(avgProgPct, 0, 100)}%`;
+          setDelta("ar-cmp-prog-delta", progDiff, "%");
+          $("ar-cmp-prog-note").textContent = lossList.length ? `敗局平均推進深度 ${avgLossProgPct.toFixed(1)}%（共 ${lossList.length} 敗）` : "目前維持 100% 全勝推進！";
+
+          $("ar-cmp-clk-act").textContent = wins ? `${avgClkWon.toFixed(1)} 步` : "--";
+          $("ar-bar-clk-act").style.width = wins ? `${clamp((avgClkWon / Math.max(ideal.clicksWon * 1.4, avgClkWon, 30)) * 100, 10, 100)}%` : "0%";
+          setDelta("ar-cmp-clk-delta", clkDiff, "步", true);
+          $("ar-cmp-streak-note").textContent = `最長連勝：${maxStreak} ｜ 目前連勝：${curStreak} ｜ 勝局均時：${wins && avgMsWon > 0 ? (avgMsWon / 1000).toFixed(1) + "s" : "--"}`;
+
+          const notes = [];
+          if (Math.abs(wrDiff) <= Math.max(3.5, sePct * 1.5)) {
+            notes.push(`🟢 <strong>勝率達標</strong>：你的近 ${n} 場勝率（${wrPct.toFixed(1)}%）落在理想跑盤（${ideal.wr}%）的自然抽樣區間內，與理論最佳水平一致！`);
+          } else if (wrDiff > 0) {
+            notes.push(`🔥 <strong>手感超常</strong>：勝率領先理想跑盤 +${wrDiff.toFixed(1)}%（目前最長 ${maxStreak} 連勝）！`);
+          } else {
+            notes.push(`🟡 <strong>勝率偏低 ${wrDiff.toFixed(1)}%</strong>：敗局平均止步於進度 ${avgLossProgPct.toFixed(0)}%，建議猜測時嚴格依 #1 推薦（含 2 步存活率與 BFDA），並減少誤觸失誤。`);
+          }
+          if (wins > 0) {
+            if (effDiff >= -2) notes.push(`⚡ <strong>效率優秀</strong>：勝局效率 ${avgEffWonPct.toFixed(1)}%（對比理想 ${ideal.effWon}%，步數差 ${clkDiff >= 0 ? "+" : ""}${clkDiff.toFixed(1)} 步）。`);
+            else notes.push(`💡 <strong>效率可再提升 ${Math.abs(effDiff).toFixed(1)}%</strong>：切換「⚡ 省步高效」並多利用紅框插旗＋黃箭頭雙鍵，一次開多格可快速逼近理想 ${ideal.effWon}%！`);
+          }
+          $("ar-stats-diag").innerHTML = `🧠 <strong>近 ${n} 場差距診斷</strong><br/>` + notes.join("<br/>");
+
+          $("ar-streak-strip").innerHTML = list.slice(-100).map((r, idx) => {
+            const title = `#${idx + 1} ${r.won ? "勝" : "負"} | ${r.boardKey} | 進度 ${(r.progress * 100).toFixed(0)}% | 效率 ${(r.eff * 100).toFixed(1)}%`;
+            return `<span class="ar-wl-dot ${r.won ? "w" : "l"}" title="${title}"></span>`;
+          }).join("");
+
+          const revList = list.slice().reverse().slice(0, 40);
+          $("ar-hist-tbody").innerHTML = revList.map((r, i) => {
+            const d = new Date(r.ts);
+            const tStr = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
+            const mTxt = r.mode === "efficiency" ? "高效" : r.mode === "speed" ? "極速" : "穩贏";
+            return `<tr>
+              <td style="color:#64748b;">${list.length - i}</td>
+              <td style="color:#94a3b8;">${tStr}</td>
+              <td>${r.boardKey}</td>
+              <td style="font-weight:800;color:${r.won ? "#4ade80" : "#f87171"};">${r.won ? "勝" : "負"}</td>
+              <td style="color:#38bdf8;">${(r.progress * 100).toFixed(0)}%</td>
+              <td style="color:#4ade80;font-weight:700;">${(r.eff * 100).toFixed(1)}%</td>
+              <td style="color:#cbd5e1;font-size:10.5px;">3BV ${r.solved3BV}${r.total3BV ? "/" + r.total3BV : ""} ・ ${r.actions}步 ・ ${mTxt}</td>
+              <td style="color:#94a3b8;">${r.ms > 0 ? (r.ms / 1000).toFixed(1) + "s" : "--"}</td>
+            </tr>`;
+          }).join("");
+        },
+
+        exportStatsCsv() {
+          const rows = [["timestamp", "source", "board", "opening", "mode", "won", "progress", "solved3BV", "total3BV", "actions", "efficiency", "ms"]];
+          for (const r of this.history) {
+            rows.push([
+              new Date(r.ts).toISOString(), r.source || "ar", r.boardKey,
+              r.openingZero ? "zero" : "safe", r.mode || "winrate", r.won ? 1 : 0,
+              (r.progress || 0).toFixed(4), r.solved3BV || 0, r.total3BV || 0,
+              r.actions || 0, (r.eff || 0).toFixed(4), r.ms || 0
+            ]);
+          }
+          const blob = new Blob([rows.map((x) => x.join(",")).join("\n")], { type: "text/csv;charset=utf-8;" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `jsm_ar_analysis_100stats_${Date.now()}.csv`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
         },
 
         async startScreenShare() {
@@ -3066,6 +3543,19 @@
           }
 
           if (res.valid) {
+            if (isGameReset && !this.gameRecorded && this.activeGameSnap && this.activeGameSnap.actions >= 2 && this.activeGameSnap.revealedSafe >= 4) {
+              this.recordAnalysisGame({
+                ...this.activeGameSnap,
+                won: false,
+                ms: this.gameStartTs > 0 ? Date.now() - this.gameStartTs : 0
+              });
+            }
+            if (isGameReset) {
+              this.gameRecorded = false;
+              this.gameStartTs = 0;
+              this.activeGameSnap = null;
+            }
+
             this.invalidStreak = 0;
             const totalSafeAll = Math.max(1, this.cols * this.rows - this.mines);
             const revNow = res.boardSnapshot ? res.boardSnapshot.tiles.reduce((acc, t) => acc + (!t.isCovered() ? 1 : 0), 0) : 0;
@@ -3086,10 +3576,53 @@
                   ? `3BV ${effStats.solved3BV}/${effStats.total3BV}・${effStats.actions}步`
                   : `3BV ${effStats.solved3BV} / ${effStats.actions}步`
                 : "尚無點擊";
+
+            if (revNow > 0 && this.gameStartTs === 0) this.gameStartTs = Date.now();
+            if (revNow > 0) {
+              this.activeGameSnap = {
+                source: SimGame.active ? "sim" : "ar",
+                width: this.cols, height: this.rows, mines: this.mines,
+                openingZero: this.openingZero, mode: this.mode,
+                revealedSafe: revNow, progress: res.progressRatio,
+                solved3BV: effStats.solved3BV, total3BV: effStats.total3BV,
+                actions: effStats.actions, eff: effStats.eff
+              };
+            }
+
+            if (!this.gameRecorded) {
+              if (SimGame.active && SimGame.board && SimGame.board.isGameover()) {
+                this.recordAnalysisGame({
+                  ...this.activeGameSnap,
+                  won: Boolean(SimGame.board.won),
+                  progress: SimGame.board.won ? 1 : res.progressRatio,
+                  ms: this.gameStartTs > 0 ? Date.now() - this.gameStartTs : 0
+                });
+              } else if (!SimGame.active && revNow >= totalSafeAll && effStats.actions >= 1 && totalSafeAll >= 10) {
+                this.recordAnalysisGame({
+                  ...this.activeGameSnap,
+                  won: true,
+                  progress: 1,
+                  ms: this.gameStartTs > 0 ? Date.now() - this.gameStartTs : 0
+                });
+              }
+            }
+
             this.stableValidGrid = grid.map((r) => r.slice());
             this.lastValidResult = res;
             showShield(healedCount > 0 ? `🛡 已自動濾除滑鼠干擾 (${healedCount}格)` : null);
           } else {
+            if (!this.gameRecorded && SimGame.active && SimGame.board && SimGame.board.isGameover() && this.activeGameSnap) {
+              const g = typeof getGame === "function" ? getGame(SimGame.board.getID()) : null;
+              const s3 = g ? Number(g.cleared3BV || 0) : this.activeGameSnap.solved3BV;
+              const t3 = g ? Number(g.value3BV || 0) : this.activeGameSnap.total3BV;
+              const act = g ? Math.max(1, Number(g.actions || 1)) : this.activeGameSnap.actions;
+              this.recordAnalysisGame({
+                ...this.activeGameSnap,
+                won: Boolean(SimGame.board.won),
+                solved3BV: s3, total3BV: t3, actions: act, eff: s3 / act,
+                ms: this.gameStartTs > 0 ? Date.now() - this.gameStartTs : 0
+              });
+            }
             showShield(null);
           }
 
@@ -3790,8 +4323,13 @@
           }
           document.querySelectorAll(".ar-seg button").forEach((b) => b.classList.toggle("active", b.dataset.view === vm));
           $("ar-calib-strip").classList.toggle("hidden", vm !== "calib");
-          this.renderMainCanvas();
-          this.renderPipFrame();
+          $("ar-stats-panel").classList.toggle("hidden", vm !== "stats");
+          if (vm === "stats") {
+            this.renderStatsPanel();
+          } else {
+            this.renderMainCanvas();
+            this.renderPipFrame();
+          }
         },
 
         canvasToCell(ev) {
@@ -3835,8 +4373,45 @@
           $("ar-pip-video-btn").addEventListener("click", () => this.openVideoPiP());
 
           document.querySelectorAll(".ar-seg button").forEach((b) => b.addEventListener("click", () => this.setViewMode(b.dataset.view)));
-          document.querySelectorAll(".ar-mode-btn").forEach((b) => b.addEventListener("click", () => this.setMode(b.dataset.mode)));
+          document.querySelectorAll(".ar-mode-btn").forEach((b) => b.addEventListener("click", () => { this.setMode(b.dataset.mode); this.renderStatsPanel(); }));
           $("ar-fit-badge").addEventListener("click", () => this.setViewMode("calib"));
+
+          $("ar-stats-range").addEventListener("change", (e) => { this.statsRange = e.target.value; this.renderStatsPanel(); });
+          $("ar-stats-scope").addEventListener("change", (e) => { this.statsScope = e.target.value; this.renderStatsPanel(); });
+          const manualRecord = (wonFlag) => {
+            const snap = this.activeGameSnap || {
+              source: SimGame.active ? "sim" : "ar",
+              width: this.cols, height: this.rows, mines: this.mines,
+              openingZero: this.openingZero, mode: this.mode,
+              revealedSafe: this.lastResult?.revealedSafe || 0,
+              progress: wonFlag ? 1 : (this.lastResult?.progressRatio || 0),
+              solved3BV: this.lastResult?.solved3BV || 0,
+              total3BV: this.lastResult?.total3BV || 0,
+              actions: Math.max(1, this.lastResult?.actions || 1),
+              eff: this.lastResult?.effRatio || 0
+            };
+            this.recordAnalysisGame({
+              ...snap,
+              won: wonFlag,
+              progress: wonFlag ? 1 : snap.progress,
+              ms: this.gameStartTs > 0 ? Date.now() - this.gameStartTs : 0
+            });
+          };
+          $("ar-rec-win").addEventListener("click", () => manualRecord(true));
+          $("ar-rec-loss").addEventListener("click", () => manualRecord(false));
+          $("ar-rec-undo").addEventListener("click", () => {
+            if (this.history.length > 0) {
+              this.history.pop();
+              saveJson(STORAGE_ANALYSIS_HIST, this.history);
+              this.renderStatsPanel();
+            }
+          });
+          $("ar-rec-csv").addEventListener("click", () => this.exportStatsCsv());
+          $("ar-rec-clear").addEventListener("click", () => {
+            this.history = [];
+            saveJson(STORAGE_ANALYSIS_HIST, this.history);
+            this.renderStatsPanel();
+          });
 
           // 顯示設定彈窗
           $("ar-btn-display-pop").addEventListener("click", (ev) => {

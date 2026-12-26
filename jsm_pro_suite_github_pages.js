@@ -2,7 +2,7 @@
   "use strict";
 
   // JSMinesweeper Pro Suite (GitHub Pages) | Version: 2026.12.23-2338
-  const SUITE_VERSION = "2026.12.26-1805";
+  const SUITE_VERSION = "2026.12.26-1955";
   const IS_STANDALONE = Boolean(window.__JSM_PRO_STANDALONE__);
 
   // 支援熱更新：若頁面已載入舊版面板，先清理舊 DOM、事件與計時器再掛載新版

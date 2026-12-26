@@ -2,7 +2,7 @@
   "use strict";
 
   // JSMinesweeper Pro Suite (GitHub Pages) | Version: 2026.12.23-2338
-  const SUITE_VERSION = "2026.12.26-1955";
+  const SUITE_VERSION = "2026.12.26-2025";
   const IS_STANDALONE = Boolean(window.__JSM_PRO_STANDALONE__);
 
   // 支援熱更新：若頁面已載入舊版面板，先清理舊 DOM、事件與計時器再掛載新版
@@ -42,6 +42,8 @@
 
   const STORAGE_RECORDS = "jsm_pro_records_v2";
   const STORAGE_ANALYSIS_HIST = "jsm_pro_analysis_history_v1";
+  const STORAGE_RULE_MODE = "jsm_pro_rule_mode_v1";
+  const STORAGE_BFDA_LIMIT = "jsm_pro_bfda_limit_v1";
   const STORAGE_CALIB = "jsm_pro_calib_v2";
   const STORAGE_PROFILES = "jsm_pro_color_profiles_v3";
   const STORAGE_LAYOUT = "jsm_pro_win_layout_v2";
@@ -718,7 +720,9 @@
     openingMode: "pos_3_3",
     customOpenX: 3,
     customOpenY: 3,
-    openingZero: true,
+    ruleMode: Util.loadJson(STORAGE_RULE_MODE, "classic"),
+    openingZero: Util.loadJson(STORAGE_RULE_MODE, "classic") !== "classic",
+    bfdaLimit: Util.clamp(Util.loadJson(STORAGE_BFDA_LIMIT, 1000), 0, 10000),
     delayMs: 60,
     acceptGuesses: true,
     fastPlay: false,
@@ -802,16 +806,35 @@
     },
 
     setOpeningZeroRule(isZero) {
-      this.openingZero = Boolean(isZero);
+      this.setRuleMode(isZero ? "modern" : "classic");
+    },
+
+    setRuleMode(rm) {
+      const prevRule = this.ruleMode;
+      const valid = rm === "modern" || rm === "ng" ? rm : "classic";
+      this.ruleMode = valid;
+      Util.saveJson(STORAGE_RULE_MODE, valid);
+      this.openingZero = valid !== "classic";
       const ctrl = JSMBridge.findControls();
       if (ctrl.gameTypeZeroChk) ctrl.gameTypeZeroChk.checked = this.openingZero;
       if (this.goal === "winrate") {
         this.openingMode = this.openingZero ? "pos_3_3" : "pos_0_0";
       }
+      if (typeof LiveAdvisor !== "undefined") {
+        const e50 = document.getElementById("jp-adv-early5050");
+        if (valid === "ng") {
+          LiveAdvisor.early5050 = false;
+          if (e50) e50.checked = false;
+        } else if (prevRule === "ng") {
+          LiveAdvisor.early5050 = true;
+          if (e50) e50.checked = true;
+        }
+      }
       if (typeof LiveAdvisor !== "undefined" && LiveAdvisor.externalBoard) {
         LiveAdvisor.externalBoard.gameType = this.openingZero ? "zero" : "safe";
       }
       UI.syncStrategyControls();
+      if (typeof AnalysisStats !== "undefined") AnalysisStats.render();
       if (typeof LiveAdvisor !== "undefined") {
         const res = LiveAdvisor.analyze(true);
         if (res && res.isOpening && res.source === "native") {
@@ -819,12 +842,25 @@
         }
         if (res && res.isOpening && res.top10 && res.top10.length > 0) {
           const t1 = res.top10[0];
+          const rLbl = valid === "ng" ? "無猜 NG（100%純邏輯）" : valid === "modern" ? "Modern（首手必開空）" : "Classic 標準盤（minesweeper.online）";
           LiveAdvisor.setAdvNotice(
-            `開局規則已切為 ${this.openingZero ? "Modern（首手必開空）" : "Classic（首手安全）"} ➔ #1 推薦 (${t1.x},${t1.y}) ${t1.tag || ""}`,
+            `規則已切為 ${rLbl} ➔ #1 推薦 (${t1.x},${t1.y}) ${t1.tag || ""}`,
             "#38bdf8"
           );
         }
       }
+    },
+
+    setBfdaLimit(val) {
+      const lim = Util.clamp(Math.round(Number(val) || 0), 0, 10000);
+      this.bfdaLimit = lim;
+      Util.saveJson(STORAGE_BFDA_LIMIT, lim);
+      if (typeof BruteForceGlobal !== "undefined") {
+        BruteForceGlobal.PLAY_BFDA_THRESHOLD = lim;
+        BruteForceGlobal.ANALYSIS_BFDA_THRESHOLD = Math.max(5000, lim);
+      }
+      UI.syncStrategyControls();
+      if (typeof LiveAdvisor !== "undefined") LiveAdvisor.analyze(true);
     },
 
     syncNativeRunFlags(enablePlay) {
@@ -5079,6 +5115,10 @@
     },
 
     getIdealBaseline(w, h, m, isZero, mode) {
+      if (AutoRunner.ruleMode === "ng") {
+        const base = this.IDEAL_BENCHMARKS[`${w}x${h}x${m}_zero_${mode}`] || { effWon: mode === "efficiency" ? 114.0 : 80.0, clicksWon: 60.0 };
+        return { wr: 100.0, prog: 100.0, effWon: base.effWon, clicksWon: base.clicksWon, note: "NG 無猜模式（100% 純邏輯）" };
+      }
       const k = `${w}x${h}x${m}_${isZero ? "zero" : "safe"}_${mode}`;
       if (this.IDEAL_BENCHMARKS[k]) return this.IDEAL_BENCHMARKS[k];
       const N = Math.max(25, w * h);
@@ -5930,18 +5970,32 @@
                   <div id="jp-adv-safe" class="jp-stat-val" style="color:#e2e8f0;font-size:12px !important;">--</div>
                 </div>
               </div>
+              <div class="jp-grid-3" id="jp-rule-grid" style="margin-bottom:4px;">
+                <button class="jp-rule-btn jp-btn-blue" data-rule="classic" title="minesweeper.online 標準盤（首手僅安全、建議角落 (0,0) 開局）">🌐 標準盤 (Classic)</button>
+                <button class="jp-rule-btn" data-rule="modern" title="Modern 首手必開空（建議 (3,3) 或 (2,2) 開局）">✨ 開空盤 (Modern)</button>
+                <button class="jp-rule-btn" data-rule="ng" title="無猜模式 NG（100% 純邏輯、自動關閉 50/50 早猜）">🧩 無猜 (NG)</button>
+              </div>
               <div class="jp-grid-3">
-                <button class="jp-adv-mode-btn jp-btn-blue" data-advmode="winrate" title="穩贏優先（最高勝率）：開局推薦(3,3)，中局以2步存活與殘局BFDA最優為主">🏆 穩贏優先</button>
-                <button class="jp-adv-mode-btn" data-advmode="efficiency" title="省步高效（最高效率）：開局推薦(2,2)，中局優先高收益插旗雙鍵與開空白">⚡ 省步高效</button>
-                <button class="jp-adv-mode-btn" data-advmode="speed" title="極速推進（最短用時）：開局推薦正中央，中局追求最快大面積展開">⏱ 極速推進</button>
+                <button class="jp-adv-mode-btn jp-btn-blue" data-advmode="winrate" title="穩贏優先（最高勝率）：開局依規則自動選最佳點，中局以2步存活與殘局BFDA最優為主">🏆 穩贏優先</button>
+                <button class="jp-adv-mode-btn" data-advmode="efficiency" title="省步高效（最高效率）：中局優先高收益插旗雙鍵與開空白，猜測仍以安全率與BFDA優先">⚡ 省步高效</button>
+                <button class="jp-adv-mode-btn" data-advmode="speed" title="極速推進（最短用時）：中局追求最快大面積展開">⏱ 極速推進</button>
               </div>
               <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;background:#0b1120;border:1px solid #1e293b;border-radius:6px;padding:5px 8px;">
-                <label style="display:flex;align-items:center;gap:5px;cursor:pointer;font-size:11px;color:#e2e8f0;">
-                  <input id="jp-adv-zero" type="checkbox" checked> 首手必開空 (Modern)
-                </label>
+                <input id="jp-adv-zero" type="checkbox" style="display:none;">
                 <label style="display:flex;align-items:center;gap:5px;cursor:pointer;font-size:11px;color:#fda4af;" title="當盤面出現無法靠其他格解開的孤立／必然 50/50 時，主動排至 #1 並提示先賭以節省時間（不影響最終勝率）">
                   <input id="jp-adv-early5050" type="checkbox" checked> ⚡ 必然50/50先猜省時
                 </label>
+                <div style="display:inline-flex;align-items:center;gap:4px;" title="BFDA 殘局暴力展開上限（預設 1,000 最順；自訂安全上限 10,000）">
+                  <span style="font-size:11px;color:#93c5fd;font-weight:700;">🧠 BFDA</span>
+                  <select id="jp-bfda-preset" style="padding:2px 4px;font-size:11px;">
+                    <option value="1000" selected>1,000 (推薦)</option>
+                    <option value="3000">3,000 (深度)</option>
+                    <option value="5000">5,000 (極限)</option>
+                    <option value="0">關閉</option>
+                    <option value="custom">自訂</option>
+                  </select>
+                  <input id="jp-bfda-custom" type="number" min="0" max="10000" step="500" value="1000" class="jp-hidden" style="width:58px;padding:2px 4px;font-size:11px;">
+                </div>
               </div>
               <div id="jp-adv-5050-bar" class="jp-hidden" style="background:rgba(136,19,55,0.45);border:1px solid #f43f5e;border-radius:7px;padding:6px 8px;display:flex;align-items:center;justify-content:space-between;gap:6px;">
                 <div id="jp-adv-5050-txt" style="font-size:11px;color:#fecdd3;line-height:1.35;"></div>
@@ -6511,6 +6565,23 @@
       if ($("jp-style-sel")) $("jp-style-sel").value = AutoRunner.style;
       if ($("jp-run-zero")) $("jp-run-zero").checked = Boolean(AutoRunner.openingZero);
       if ($("jp-adv-zero")) $("jp-adv-zero").checked = Boolean(AutoRunner.openingZero);
+      document.querySelectorAll("#jsm-pro-root .jp-rule-btn").forEach((btn) => {
+        btn.classList.remove("jp-btn-blue", "jp-btn-green", "jp-btn-purple");
+        if (btn.dataset.rule === AutoRunner.ruleMode) {
+          btn.classList.add(AutoRunner.ruleMode === "classic" ? "jp-btn-blue" : AutoRunner.ruleMode === "modern" ? "jp-btn-green" : "jp-btn-purple");
+        }
+      });
+      if ($("jp-bfda-preset") && $("jp-bfda-custom")) {
+        const lim = AutoRunner.bfdaLimit;
+        if ([0, 1000, 3000, 5000].includes(lim)) {
+          $("jp-bfda-preset").value = String(lim);
+          $("jp-bfda-custom").classList.add("jp-hidden");
+        } else {
+          $("jp-bfda-preset").value = "custom";
+          $("jp-bfda-custom").classList.remove("jp-hidden");
+        }
+        $("jp-bfda-custom").value = String(lim);
+      }
       if ($("jp-run-fast")) $("jp-run-fast").checked = Boolean(AutoRunner.fastPlay);
       if ($("jp-delay-inp")) $("jp-delay-inp").value = String(AutoRunner.delayMs);
       if ($("jp-custom-open-row")) $("jp-custom-open-row").classList.toggle("jp-hidden", AutoRunner.openingMode !== "custom");
@@ -6774,6 +6845,26 @@
           AutoRunner.applyGoalPreset(btn.dataset.advmode);
         });
       });
+      document.querySelectorAll("#jsm-pro-root .jp-rule-btn").forEach((btn) => {
+        btn.addEventListener("click", () => AutoRunner.setRuleMode(btn.dataset.rule));
+      });
+      if ($("jp-bfda-preset")) {
+        $("jp-bfda-preset").addEventListener("change", (e) => {
+          if (e.target.value === "custom") {
+            $("jp-bfda-custom").classList.remove("jp-hidden");
+            $("jp-bfda-custom").focus();
+          } else {
+            $("jp-bfda-custom").classList.add("jp-hidden");
+            AutoRunner.setBfdaLimit(Number(e.target.value));
+          }
+        });
+      }
+      if ($("jp-bfda-custom")) {
+        $("jp-bfda-custom").addEventListener("change", (e) => AutoRunner.setBfdaLimit(Number(e.target.value)));
+      }
+      if (typeof BruteForceGlobal !== "undefined") {
+        BruteForceGlobal.PLAY_BFDA_THRESHOLD = AutoRunner.bfdaLimit;
+      }
       $("jp-adv-zero").addEventListener("change", (e) => {
         AutoRunner.setOpeningZeroRule(Boolean(e.target.checked));
       });

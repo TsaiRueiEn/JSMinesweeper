@@ -1215,10 +1215,30 @@
 
       <!-- 右側：清爽決策與推薦欄 -->
       <aside class="ar-side">
-        <!-- 卡片 1：目標模式 + 3 大核心數字 -->
+        <!-- 卡片 1：遊戲規則模式 + 目標策略 + 核心數字 + BFDA 深度 -->
         <div class="ar-card">
           <div class="ar-card-head">
-            <span>你的目標策略</span>
+            <span>🎮 遊戲規則模式</span>
+            <span id="ar-rule-badge" class="ar-status-chip" style="color:#38bdf8;">標準盤・角落開局</span>
+          </div>
+
+          <div class="ar-mode-grid" id="ar-rule-grid">
+            <button class="ar-mode-btn on-win" data-rule="classic" title="minesweeper.online 標準盤／傳統踩地雷：首手僅保證不炸（可能出單一數字），建議 (0,0) 開局">
+              <strong>🌐 標準盤</strong>
+              <span>minesweeper.online</span>
+            </button>
+            <button class="ar-mode-btn" data-rule="modern" title="首手必開空（3×3 無雷）：如 Google / JSM 開空模式，建議 (3,3) 或 (2,2) 開局">
+              <strong>✨ 開空盤</strong>
+              <span>Modern 首手開空</span>
+            </button>
+            <button class="ar-mode-btn" data-rule="ng" title="無猜模式 (No-Guess)：100% 純邏輯可解、自動關閉 50/50 早猜，理想勝率 100%">
+              <strong>🧩 無猜 NG</strong>
+              <span>純邏輯 100%</span>
+            </button>
+          </div>
+
+          <div class="ar-card-head" style="margin-top:2px;">
+            <span>🎯 你的目標策略</span>
             <span id="ar-engine-pill" class="ar-status-chip" style="color:#38bdf8;">精準同源引擎</span>
           </div>
 
@@ -1263,9 +1283,20 @@
             </div>
           </div>
 
-          <div class="ar-switch-row">
-            <label class="chk" title="勾選＝Modern（首手保證開空白區）；若玩 minesweeper.online 標準盤或傳統踩地雷（首手可能出數字）請取消勾選！"><input id="ar-opt-zero" type="checkbox" checked /> 首手必開空 <span style="font-size:10px;color:#94a3b8;">(標準盤請取消)</span></label>
+          <div class="ar-switch-row" style="gap:6px;">
+            <input id="ar-opt-zero" type="checkbox" style="display:none;" />
             <label class="chk" style="color:#fda4af;"><input id="ar-opt-5050" type="checkbox" checked /> ⚡ 必然50/50先猜省時</label>
+            <div style="display:inline-flex;align-items:center;gap:4px;" title="BFDA 殘局暴力展開組合上限（預設 1,000 最順不卡；關鍵局可切 3,000～5,000；自訂安全上限 10,000 防瀏覽器卡死）">
+              <span style="font-size:11px;color:#93c5fd;font-weight:700;">🧠 BFDA</span>
+              <select id="ar-bfda-preset" style="padding:2px 5px;font-size:11px;">
+                <option value="1000" selected>1,000 (推薦)</option>
+                <option value="3000">3,000 (深度)</option>
+                <option value="5000">5,000 (極限)</option>
+                <option value="0">關閉 (0)</option>
+                <option value="custom">自訂...</option>
+              </select>
+              <input id="ar-bfda-custom" type="number" min="0" max="10000" step="500" value="1000" class="hidden" style="width:64px;padding:2px 5px;font-size:11px;" title="安全範圍 0～10,000（超過容易卡死分頁）" />
+            </div>
           </div>
 
           <div id="ar-5050-bar" class="ar-5050-bar hidden">
@@ -1385,6 +1416,8 @@
       const STORAGE_ROI = "jsm_ar_roi_v2";
       const STORAGE_PROFILES = "jsm_pro_color_profiles_v3";
       const STORAGE_ANALYSIS_HIST = "jsm_pro_analysis_history_v1";
+      const STORAGE_RULE_MODE = "jsm_pro_rule_mode_v1";
+      const STORAGE_BFDA_LIMIT = "jsm_pro_bfda_limit_v1";
 
       // 實測同核心求解器理想跑盤基準（Expert 2,170 局 / Safe Eff 500 局 / 中級 180 局 / 初級 200 局實測）
       const IDEAL_BENCHMARKS = {
@@ -1408,7 +1441,11 @@
         "9x9x10_safe_speed": { wr: 91.0, prog: 93.2, effWon: 96.0, effAll: 94.0, clicksWon: 16.5, note: "初級 Classic 極速推進基準" }
       };
 
-      function getIdealBaseline(w, h, m, isZero, mode) {
+      function getIdealBaseline(w, h, m, isZero, mode, ruleMode = null) {
+        if (ruleMode === "ng") {
+          const base = getIdealBaseline(w, h, m, true, mode, "modern");
+          return { ...base, wr: 100.0, prog: 100.0, note: "NG 無猜模式（100% 純邏輯可解）" };
+        }
         const gType = isZero ? "zero" : "safe";
         const k = `${w}x${h}x${m}_${gType}_${mode}`;
         if (IDEAL_BENCHMARKS[k]) return IDEAL_BENCHMARKS[k];
@@ -1654,8 +1691,10 @@
         mouseShield: true,
         tolerant: true,
         mode: "winrate",
-        openingZero: true,
+        ruleMode: loadJson(STORAGE_RULE_MODE, "classic"), // 預設 classic（minesweeper.online 標準盤）
+        openingZero: false,
         early5050: true,
+        bfdaLimit: clamp(loadJson(STORAGE_BFDA_LIMIT, 1000), 0, 10000),
         viewMode: "ar",
         opacity: 0.78,
         optHud: true,
@@ -1723,6 +1762,8 @@
           }
 
           this.bindEvents();
+          this.setRuleMode(this.ruleMode, false);
+          this.setBfdaLimit(this.bfdaLimit, false);
           this.syncDimInputs();
           this.updateSourceUI();
           this.renderStatsPanel();
@@ -1777,6 +1818,61 @@
           this.setStageTip(`🔒 已套用並鎖定盤面 ${nc}×${nr}（${nm} 雷）— 拖曳紅框或點兩角不會再覆蓋你的尺寸！`, "#86efac");
         },
 
+        setRuleMode(rm, triggerAnalyze = true) {
+          const prevRule = this.ruleMode;
+          const valid = rm === "modern" || rm === "ng" ? rm : "classic";
+          this.ruleMode = valid;
+          saveJson(STORAGE_RULE_MODE, valid);
+          this.openingZero = valid !== "classic";
+          if ($("ar-opt-zero")) $("ar-opt-zero").checked = this.openingZero;
+          if (valid === "ng") {
+            this.early5050 = false;
+            if ($("ar-opt-5050")) $("ar-opt-5050").checked = false;
+          } else if (prevRule === "ng") {
+            this.early5050 = true;
+            if ($("ar-opt-5050")) $("ar-opt-5050").checked = true;
+          }
+          document.querySelectorAll("#ar-rule-grid button[data-rule]").forEach((b) => {
+            b.classList.remove("on-win", "on-eff", "on-spd");
+            if (b.dataset.rule === valid) {
+              b.classList.add(valid === "classic" ? "on-win" : valid === "modern" ? "on-eff" : "on-spd");
+            }
+          });
+          const rb = $("ar-rule-badge");
+          if (rb) {
+            if (valid === "classic") { rb.textContent = "標準盤・角落(0,0)開局"; rb.style.color = "#38bdf8"; }
+            else if (valid === "modern") { rb.textContent = "開空盤・黃金點(3,3)/(2,2)"; rb.style.color = "#4ade80"; }
+            else { rb.textContent = "無猜 NG・100%純邏輯"; rb.style.color = "#c084fc"; }
+          }
+          this.renderStatsPanel();
+          if (triggerAnalyze) {
+            this.captureAndAnalyze(true);
+            this.renderPipFrame();
+          }
+        },
+
+        setBfdaLimit(val, triggerAnalyze = true) {
+          const lim = clamp(Math.round(Number(val) || 0), 0, 10000);
+          this.bfdaLimit = lim;
+          saveJson(STORAGE_BFDA_LIMIT, lim);
+          if (typeof BruteForceGlobal !== "undefined") {
+            BruteForceGlobal.PLAY_BFDA_THRESHOLD = lim;
+            BruteForceGlobal.ANALYSIS_BFDA_THRESHOLD = Math.max(5000, lim);
+          }
+          const sel = $("ar-bfda-preset"), inp = $("ar-bfda-custom");
+          if (sel && inp) {
+            if ([0, 1000, 3000, 5000].includes(lim)) {
+              sel.value = String(lim);
+              inp.classList.add("hidden");
+            } else {
+              sel.value = "custom";
+              inp.classList.remove("hidden");
+            }
+            inp.value = String(lim);
+          }
+          if (triggerAnalyze) this.captureAndAnalyze(true);
+        },
+
         getRecent100Summary() {
           const curKey = `${this.cols}x${this.rows}x${this.mines}`;
           const filtered = this.statsScope === "match"
@@ -1787,7 +1883,7 @@
           const wins = list.filter((r) => r.won);
           const wrPct = n ? (wins.length / n) * 100 : null;
           const effWonPct = wins.length ? (wins.reduce((a, r) => a + r.eff, 0) / wins.length) * 100 : null;
-          const ideal = getIdealBaseline(this.cols, this.rows, this.mines, this.openingZero, this.mode);
+          const ideal = getIdealBaseline(this.cols, this.rows, this.mines, this.openingZero, this.mode, this.ruleMode);
           return { n, wins: wins.length, wrPct, effWonPct, idealWr: ideal.wr, idealEff: ideal.effWon };
         },
 
@@ -1963,9 +2059,9 @@
           const lim = this.statsRange === "all" ? filteredAll.length : Number(this.statsRange) || 100;
           const list = filteredAll.slice(-lim);
 
-          const ideal = getIdealBaseline(this.cols, this.rows, this.mines, this.openingZero, this.mode);
+          const ideal = getIdealBaseline(this.cols, this.rows, this.mines, this.openingZero, this.mode, this.ruleMode);
           const modeLbl = this.mode === "efficiency" ? "省步高效" : this.mode === "speed" ? "極速推進" : "穩贏優先";
-          const ruleLbl = this.openingZero ? "Modern 首手開空" : "Classic 首手安全";
+          const ruleLbl = this.ruleMode === "ng" ? "無猜 NG 模式" : this.openingZero ? "Modern 首手開空" : "Classic 標準盤 (minesweeper.online)";
           if ($("ar-stats-sub")) {
             $("ar-stats-sub").textContent = `對比基準：${this.cols}×${this.rows} (${this.mines}雷) ・ ${ruleLbl} ・ ${modeLbl}（${ideal.note}）`;
           }
@@ -3253,14 +3349,16 @@
               }
             }
 
-            // 殘局精確 BFDA（與原版 solver_main.js PLAY_BFDA_THRESHOLD = 1000 完全同源！）
+            // 殘局精確 BFDA（支援自訂安全上限 0～10,000，預設 1,000 與原版 PLAY_BFDA_THRESHOLD 同源！）
             let bfdaWinMap = new Map();
             let bfdaExactBestWin = 0;
             let bfdaBestTile = null;
+            const bfdaCap = clamp(this.bfdaLimit, 0, 10000);
             if (
               isGuess &&
+              bfdaCap > 0 &&
               totalSols > 0n &&
-              totalSols <= 1000n &&
+              totalSols <= BigInt(bfdaCap) &&
               allCovered.length > 0 &&
               allCovered.length <= 28 &&
               typeof WitnessWebIterator === "function" &&
@@ -3273,7 +3371,7 @@
                 if (iterator.cycles <= BruteForceGlobal.BRUTE_FORCE_CYCLES_THRESHOLD) {
                   const bruteForce = new Cruncher(b, iterator);
                   bruteForce.crunch();
-                  const bfda = new BruteForceAnalysis(bruteForce.allSolutions, iterator.tiles, 1000, false);
+                  const bfda = new BruteForceAnalysis(bruteForce.allSolutions, iterator.tiles, Math.max(1000, bfdaCap), false);
                   await bfda.process();
                   if (bfda.completed && bfda.bestTile) {
                     bfdaExactBestWin = bfda.winChance || 0;
@@ -3291,6 +3389,7 @@
             // 孤立邊界 BFDA（對齊原版 solver_main.js:684-705：僅在需猜測且全盤未跑 BFDA 時精確 crunch 孤立區！）
             if (
               isGuess &&
+              bfdaCap > 0 &&
               !bfdaBestTile &&
               pe.isolatedEdgeBruteForce &&
               pe.isolatedEdgeBruteForce.iterator &&
@@ -3302,7 +3401,7 @@
                 const hasSafeInside = isoTiles.some((t) => pe.getProbability(t) >= 0.999999);
                 if (!hasSafeInside && isoTiles.length > 0 && isoTiles.length <= 20) {
                   pe.isolatedEdgeBruteForce.crunch();
-                  const isoBfda = new BruteForceAnalysis(pe.isolatedEdgeBruteForce.allSolutions, isoTiles, 1000, false);
+                  const isoBfda = new BruteForceAnalysis(pe.isolatedEdgeBruteForce.allSolutions, isoTiles, Math.max(1000, bfdaCap), false);
                   await isoBfda.process();
                   if (isoBfda.completed && isoBfda.bestTile && pe.getProbability(isoBfda.bestTile) > 0) {
                     bfdaBestTile = isoBfda.bestTile;
@@ -3843,7 +3942,7 @@
             else shieldPill.classList.add("hidden");
           };
 
-          const sig = `${this.mode}|${this.openingZero}|${this.early5050}|${this.mines}|` + grid.map((r) => r.join("")).join("|");
+          const sig = `${this.mode}|${this.ruleMode}|${this.openingZero}|${this.early5050}|${this.bfdaLimit}|${this.mines}|` + grid.map((r) => r.join("")).join("|");
           if (!force && sig === this.lastSig) {
             showShield(healedCount > 0 ? `🛡 已自動濾除滑鼠干擾 (${healedCount}格)` : null);
             this.renderMainCanvas();
@@ -4868,8 +4967,9 @@
         // 9. 事件與互動（包含「📌 點兩角精準鎖定」、四邊微調、自由縮放與 5× 放大鏡）
         // =====================================================================
         setMode(m) {
+          if (!m) return;
           this.mode = m;
-          document.querySelectorAll(".ar-mode-btn").forEach((b) => {
+          document.querySelectorAll(".ar-mode-btn[data-mode]").forEach((b) => {
             b.classList.remove("on-win", "on-eff", "on-spd");
             if (b.dataset.mode === m) b.classList.add(m === "winrate" ? "on-win" : m === "efficiency" ? "on-eff" : "on-spd");
           });
@@ -4941,7 +5041,7 @@
           $("ar-pip-video-btn").addEventListener("click", () => this.openVideoPiP());
 
           document.querySelectorAll(".ar-seg button").forEach((b) => b.addEventListener("click", () => this.setViewMode(b.dataset.view)));
-          document.querySelectorAll(".ar-mode-btn").forEach((b) => b.addEventListener("click", () => { this.setMode(b.dataset.mode); this.renderStatsPanel(); }));
+          document.querySelectorAll(".ar-mode-btn[data-mode]").forEach((b) => b.addEventListener("click", () => { this.setMode(b.dataset.mode); this.renderStatsPanel(); }));
           $("ar-fit-badge").addEventListener("click", () => this.setViewMode("calib"));
 
           $("ar-stats-range").addEventListener("change", (e) => { this.statsRange = e.target.value; this.renderStatsPanel(); });
@@ -5025,7 +5125,22 @@
             });
           });
 
-          $("ar-opt-zero").addEventListener("change", (e) => { this.openingZero = e.target.checked; this.renderStatsPanel(); this.captureAndAnalyze(true); });
+          document.querySelectorAll("#ar-rule-grid button[data-rule]").forEach((b) => {
+            b.addEventListener("click", () => this.setRuleMode(b.dataset.rule, true));
+          });
+          $("ar-bfda-preset").addEventListener("change", (e) => {
+            if (e.target.value === "custom") {
+              $("ar-bfda-custom").classList.remove("hidden");
+              $("ar-bfda-custom").focus();
+            } else {
+              $("ar-bfda-custom").classList.add("hidden");
+              this.setBfdaLimit(Number(e.target.value), true);
+            }
+          });
+          $("ar-bfda-custom").addEventListener("change", (e) => {
+            this.setBfdaLimit(Number(e.target.value), true);
+          });
+          $("ar-opt-zero").addEventListener("change", (e) => { this.setRuleMode(e.target.checked ? "modern" : "classic", true); });
           $("ar-opt-5050").addEventListener("change", (e) => { this.early5050 = e.target.checked; this.captureAndAnalyze(true); });
           $("ar-5050-go").addEventListener("click", async () => {
             const p50 = this.lastResult?.forced5050?.primary;

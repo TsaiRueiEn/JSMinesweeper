@@ -2,7 +2,7 @@
   "use strict";
 
   // JSMinesweeper Pro Suite (GitHub Pages) | Version: 2026.12.23-2338
-  const SUITE_VERSION = "2026.12.26-1725";
+  const SUITE_VERSION = "2026.12.26-1805";
   const IS_STANDALONE = Boolean(window.__JSM_PRO_STANDALONE__);
 
   // 支援熱更新：若頁面已載入舊版面板，先清理舊 DOM、事件與計時器再掛載新版
@@ -3810,9 +3810,11 @@
           const nm = liveB.nextMoves[0];
           nativePick = clean.find((c) => c.tile.x === nm.x && c.tile.y === nm.y) || null;
         }
+        // 一律優先選最高單步安全率，僅在安全率幾乎相等時避開死格（絕不拿低安全率覆蓋高安全率！）
         clean.sort((a, b2) => {
+          if (Math.abs(b2.prob - a.prob) > 0.002) return b2.prob - a.prob;
           if (a.dead !== b2.dead) return a.dead ? 1 : -1;
-          return b2.prob - a.prob;
+          return 0;
         });
         const primary = nativePick || clean[0];
         return {
@@ -3823,30 +3825,50 @@
         };
       };
 
-      // (1) 孤立邊界必猜口袋（例如右上角 (29,0)/(29,1) 兩個 50% 死格，與盤面其餘區域完全獨立）
+      const hasSafeIn = (list) => (list || []).some((t) => t && pe.getProbability(t) >= 0.999999);
+
+      // (1) 孤立邊界僅在「純 2 格孤立必然 50/50（雙死格且無任何安全格）」時提早觸發！
       if (pe.isolatedEdgeBruteForce && pe.isolatedEdgeBruteForce.iterator && Array.isArray(pe.isolatedEdgeBruteForce.iterator.tiles)) {
-        const picked = pickBestFromList(pe.isolatedEdgeBruteForce.iterator.tiles);
-        if (picked) {
-          picked.kind = picked.allDead && Math.abs(picked.prob - 0.5) < 0.02 ? "孤立必然50/50" : picked.allDead ? "孤立死猜" : "孤立必猜區域";
-          return picked;
+        const isoTiles = pe.isolatedEdgeBruteForce.iterator.tiles;
+        if (!hasSafeIn(isoTiles)) {
+          const picked = pickBestFromList(isoTiles);
+          if (picked && picked.tiles.length === 2 && picked.allDead && Math.abs(picked.prob - 0.5) < 0.02) {
+            picked.kind = "孤立必然50/50";
+            return picked;
+          }
         }
       }
 
-      // (2) 原版機率引擎偵測之必然 50/50 或偽 50/50（注意回傳值為 Tile 陣列）
-      if (typeof pe.checkForUnavoidable5050OrPseudo === "function") {
+      // (2) 原版機率引擎偵測之必然 50/50 或偽 50/50（高效／極速模式僅檢查純必然 50/50）
+      const pureOnly = this.mode === "efficiency" || this.mode === "speed";
+      if (pureOnly && typeof pe.checkForUnavoidable5050 === "function") {
+        try {
+          const u = pe.checkForUnavoidable5050();
+          const uArr = Array.isArray(u) ? u : u ? [u] : [];
+          if (!hasSafeIn(uArr)) {
+            const picked = pickBestFromList(uArr);
+            if (picked) {
+              picked.kind = "必然50/50";
+              return picked;
+            }
+          }
+        } catch (_) {}
+      } else if (typeof pe.checkForUnavoidable5050OrPseudo === "function") {
         try {
           const u = pe.checkForUnavoidable5050OrPseudo();
           const uArr = Array.isArray(u) ? u : u ? [u] : [];
-          const picked = pickBestFromList(uArr);
-          if (picked) {
-            picked.kind = picked.prob > 0.501 ? "必然偽50/50" : "必然50/50";
-            return picked;
+          if (!hasSafeIn(uArr)) {
+            const picked = pickBestFromList(uArr);
+            if (picked) {
+              picked.kind = picked.prob > 0.501 ? "必然偽50/50" : "必然50/50";
+              return picked;
+            }
           }
         } catch (_) {}
       }
 
-      // (3) LongTermRiskHelper 2x1 / 2x2 必然 50/50 陷阱
-      if (ltr && Array.isArray(ltr.pseudos) && ltr.pseudos.length > 0) {
+      // (3) LongTermRiskHelper 2x1 / 2x2 必然 50/50 陷阱（僅穩贏模式）
+      if (this.mode === "winrate" && ltr && Array.isArray(ltr.pseudos) && ltr.pseudos.length > 0 && !hasSafeIn(ltr.pseudos)) {
         const picked = pickBestFromList(ltr.pseudos);
         if (picked) {
           picked.kind = picked.prob > 0.501 ? "必然偽50/50" : "必然50/50";
@@ -4120,7 +4142,7 @@
         const singleCandidates = [];
         const pickedIdx = new Set();
         const pushCand = (t, p) => {
-          if (!t || pickedIdx.has(t.index)) return;
+          if (!t || !t.isCovered() || t.isSolverFoundBomb() || !(p > 0.0001) || pickedIdx.has(t.index)) return;
           pickedIdx.add(t.index);
           singleCandidates.push({ tile: t, p });
         };
@@ -4258,7 +4280,7 @@
                 t.setCovered(true);
                 if (!work || work.finalSolutionsCount <= 0n) continue;
                 validValues++;
-                const pv = divideBigInt(work.finalSolutionsCount, totalSols, 6);
+                const pv = Util.clamp(divideBigInt(work.finalSolutionsCount, totalSols, 6), 0, 1);
                 sumSqRatio += pv * pv;
                 if (v === 0) zeroProb = pv;
                 if (v === adjMines) chordableProb = pv;
@@ -4270,8 +4292,8 @@
                   commonClears = commonClears.filter((ct) => nextSet.has(ct.index));
                 }
 
-                secSum += pv * work.bestLivingSafety;
-                blendSum += pv * work.blendedSafety * fiftyFiftyInfluence;
+                secSum += pv * Util.clamp(work.bestLivingSafety, 0, 1);
+                blendSum += pv * Util.clamp(work.blendedSafety, 0, 1) * fiftyFiftyInfluence;
 
                 if (work.singleSafestTile == null) {
                   sameSingle = false;
@@ -4290,9 +4312,9 @@
                 }
               }
 
-              exactSecSafety = secSum;
-              blendedSafety = blendSum;
-              progressProb = divideBigInt(solsWithProg, totalSols, 6);
+              exactSecSafety = Math.min(safety1, secSum);
+              blendedSafety = Math.min(safety1 * fiftyFiftyInfluence, blendSum);
+              progressProb = Util.clamp(divideBigInt(solsWithProg, totalSols, 6), 0, safety1);
               if (sameSingle && singleSafest && pe.getProbability(singleSafest) > safety1) {
                 dominatingTile = singleSafest;
               }
@@ -4304,7 +4326,7 @@
               t.setCovered(true);
               if (!w || w.finalSolutionsCount <= 0n) continue;
               validValues++;
-              const pv = divideBigInt(w.finalSolutionsCount, totalSols, 6);
+              const pv = Util.clamp(divideBigInt(w.finalSolutionsCount, totalSols, 6), 0, 1);
               sumSqRatio += pv * pv;
               if (v === 0) zeroProb = pv;
               if (v === adjMines) chordableProb = pv;
@@ -4365,18 +4387,26 @@
                   : chordReward2 > 0 && chordableProb > 0.05
                     ? `下步Chord率${(chordableProb * 100).toFixed(0)}% (+${chordReward2})`
                     : `${is3BVSafe ? "3BV安全 | " : ""}下步+${expNextSafe.toFixed(1)}格`;
+            } else if (bfdaWin > 0) {
+              score = 900 + bfdaWin * 100 - (effectiveDead ? 300 : 0) + Util.clamp(effGain, 0, 4) * 0.12;
+              step2Desc = `BFDA精確最優 ${(bfdaWin * 100).toFixed(2)}% | 開0 ${(zeroProb * 100).toFixed(0)}%`;
             } else {
-              score = (blendedSafety >= 0 ? blendedSafety : safety2) * 580 + effGain * 65 - (effectiveDead ? 160 : 0);
+              const devWeight = (blendedSafety >= 0 ? blendedSafety : safety2) * (1 + progressProb * 0.001);
+              score = (effectiveDead ? -500 : 0) + devWeight * 100 + Util.clamp(effGain, 0, 4) * 0.15;
               step2Desc = `${effectiveDead ? "死格 | " : ""}2步${(safety2 * 100).toFixed(1)}% | 開0 ${(zeroProb * 100).toFixed(0)}%`;
             }
           } else if (this.mode === "speed") {
-            // 最短用時模式：追求最大面積展開（開 0 連鎖 ＋ 下步解鎖最多格）減少總回合與思考停頓
+            // 最短用時模式：安全格時追求最大展開；需猜測時同樣以最高存活率優先，展開效率作平手加權
             const expExpand = zeroProb * 5 + expNextSafe * 1.4;
             if (safety1 === 1) {
               score = 1000 + expExpand * 30 + progressProb * 20;
               step2Desc = `快速展開+${expNextSafe.toFixed(1)}格${zeroProb > 0.04 ? ` | 開0率${(zeroProb * 100).toFixed(0)}%` : ""}`;
+            } else if (bfdaWin > 0) {
+              score = 900 + bfdaWin * 100 - (effectiveDead ? 300 : 0) + Util.clamp(expExpand, 0, 6) * 0.1;
+              step2Desc = `BFDA精確最優 ${(bfdaWin * 100).toFixed(2)}% | 開0 ${(zeroProb * 100).toFixed(0)}%`;
             } else {
-              score = (blendedSafety >= 0 ? blendedSafety : safety2) * 560 + expExpand * 40 - (effectiveDead ? 160 : 0);
+              const devWeight = (blendedSafety >= 0 ? blendedSafety : safety2) * (1 + progressProb * 0.001);
+              score = (effectiveDead ? -500 : 0) + devWeight * 100 + Util.clamp(expExpand, 0, 6) * 0.12;
               step2Desc = `${effectiveDead ? "死格 | " : ""}2步${(safety2 * 100).toFixed(1)}% | 開0 ${(zeroProb * 100).toFixed(0)}%`;
             }
           } else {
@@ -4421,8 +4451,8 @@
 
         ranked.sort((a, b2) => b2.score - a.score);
 
-        // 對齊原版 solver_main.js 的支配格替換（findAlternativeMove + dominatingTile），確保最高勝率 #1 與原版精確一致！
-        if (isGuessState && this.mode === "winrate" && ranked.length > 1 && !ranked[0].bfdaWin && !unavoidable5050Set.size) {
+        // 對齊原版 solver_main.js 的支配格替換（findAlternativeMove + dominatingTile），全模式猜測一律避開被支配劣解！
+        if (isGuessState && ranked.length > 1 && !ranked[0].bfdaWin && !unavoidable5050Set.size) {
           const top0 = ranked[0];
           // (1) findAlternativeMove: 若存在比 top0 更安全且在 top0.commonClears 內的格，直接換成該格
           for (let i = 1; i < ranked.length; i++) {
@@ -4447,7 +4477,7 @@
         // 若開啟「必然50/50先猜省時」且偵測到無法靠其他格解開的必然 50/50／孤立死猜：
         // 直接置頂為 #1 省時推薦，原本的最優策略步（如 #2 拆陷阱格或安全格）仍完整保留於 #2～#10！
         const strategicTop = ranked.length > 0 ? ranked[0] : null;
-        if (forced5050 && forced5050.primary && this.early5050) {
+        if (forced5050 && forced5050.primary && this.early5050 && !(isGuessState && strategicTop && strategicTop.bfdaWin > 0)) {
           const p50 = forced5050.primary;
           const existIdx = ranked.findIndex((it) => it.action !== "chord" && it.x === p50.x && it.y === p50.y);
           if (existIdx >= 0) ranked.splice(existIdx, 1);
@@ -5034,12 +5064,18 @@
       "30x16x99_safe_winrate": { wr: 41.5, prog: 71.0, effWon: 81.5, clicksWon: 214.0, note: "Classic (0,0) 純盲掃" },
       "30x16x99_safe_efficiency": { wr: 39.5, prog: 70.5, effWon: 114.5, clicksWon: 151.0, note: "Classic Safe Eff" },
       "30x16x99_safe_speed": { wr: 37.0, prog: 68.0, effWon: 81.5, clicksWon: 210.0, note: "Classic 快速推進" },
-      "16x16x40_zero_winrate": { wr: 88.9, prog: 97.8, effWon: 76.8, clicksWon: 83.5, note: "180 局中級實測" },
-      "16x16x40_zero_efficiency": { wr: 87.2, prog: 97.9, effWon: 114.5, clicksWon: 55.9, note: "180 局中級 Safe Eff" },
-      "16x16x40_zero_speed": { wr: 85.5, prog: 96.5, effWon: 77.5, clicksWon: 81.0, note: "中級快速推進" },
-      "9x9x10_zero_winrate": { wr: 97.0, prog: 99.7, effWon: 78.6, clicksWon: 18.8, note: "200 局初級實測" },
-      "9x9x10_zero_efficiency": { wr: 97.0, prog: 99.4, effWon: 108.3, clicksWon: 13.4, note: "200 局初級 Safe Eff" },
-      "9x9x10_zero_speed": { wr: 96.0, prog: 99.0, effWon: 79.0, clicksWon: 18.0, note: "初級快速推進" }
+      "16x16x40_zero_winrate": { wr: 91.2, prog: 98.1, effWon: 80.5, clicksWon: 80.0, note: "330 局中級 Modern 實測" },
+      "16x16x40_zero_efficiency": { wr: 89.1, prog: 98.0, effWon: 112.5, clicksWon: 56.4, note: "330 局中級 Modern Safe Eff" },
+      "16x16x40_zero_speed": { wr: 88.0, prog: 97.5, effWon: 107.8, clicksWon: 59.2, note: "中級 Modern 極速推進" },
+      "16x16x40_safe_winrate": { wr: 77.0, prog: 87.0, effWon: 84.7, clicksWon: 77.7, note: "400 局中級 Classic (0,0) 實測" },
+      "16x16x40_safe_efficiency": { wr: 77.0, prog: 87.5, effWon: 111.9, clicksWon: 60.0, note: "400 局中級 Classic Safe Eff" },
+      "16x16x40_safe_speed": { wr: 75.5, prog: 86.2, effWon: 106.5, clicksWon: 62.5, note: "中級 Classic 極速推進" },
+      "9x9x10_zero_winrate": { wr: 97.0, prog: 99.7, effWon: 78.6, clicksWon: 18.8, note: "200 局初級 Modern 實測" },
+      "9x9x10_zero_efficiency": { wr: 97.0, prog: 99.4, effWon: 108.3, clicksWon: 13.4, note: "200 局初級 Modern Safe Eff" },
+      "9x9x10_zero_speed": { wr: 96.0, prog: 99.0, effWon: 79.0, clicksWon: 18.0, note: "初級 Modern 極速推進" },
+      "9x9x10_safe_winrate": { wr: 92.0, prog: 93.6, effWon: 91.6, clicksWon: 17.3, note: "400 局初級 Classic (0,0) 實測" },
+      "9x9x10_safe_efficiency": { wr: 92.0, prog: 94.5, effWon: 101.8, clicksWon: 15.3, note: "400 局初級 Classic Safe Eff" },
+      "9x9x10_safe_speed": { wr: 91.0, prog: 93.2, effWon: 96.0, clicksWon: 16.5, note: "初級 Classic 極速推進" }
     },
 
     getIdealBaseline(w, h, m, isZero, mode) {

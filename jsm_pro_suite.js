@@ -2,8 +2,22 @@
   "use strict";
 
   // JSMinesweeper Pro Suite (GitHub Pages) | Version: 2026.12.23-2338
-  const SUITE_VERSION = "2026.12.26-2025";
+  const SUITE_VERSION = "2026.12.26-2040";
   const IS_STANDALONE = Boolean(window.__JSM_PRO_STANDALONE__);
+  const IS_EMBED = Boolean(window.__JSM_PRO_EMBED__);
+  const notifyParentSync = (reason) => {
+    try {
+      if (IS_EMBED && window.parent && window.parent !== window) {
+        window.parent.postMessage({
+          type: "jsm-ws-sync",
+          reason,
+          ruleMode: typeof AutoRunner !== "undefined" ? AutoRunner.ruleMode : "classic",
+          mode: typeof LiveAdvisor !== "undefined" ? LiveAdvisor.mode : "winrate",
+          bfdaLimit: typeof AutoRunner !== "undefined" ? AutoRunner.bfdaLimit : 1000
+        }, "*");
+      }
+    } catch (_) {}
+  };
 
   // 支援熱更新：若頁面已載入舊版面板，先清理舊 DOM、事件與計時器再掛載新版
   try {
@@ -760,6 +774,7 @@
       if (typeof LiveAdvisor !== "undefined") {
         LiveAdvisor.mode = goalKey;
       }
+      notifyParentSync("goal");
 
       // 連動原版控制項與進階設定（中局切換時會立即透過 onchange 觸發 updateHints(true) 更新左側提示！）
       JSMBridge.setStyle(this.style);
@@ -835,6 +850,7 @@
       }
       UI.syncStrategyControls();
       if (typeof AnalysisStats !== "undefined") AnalysisStats.render();
+      notifyParentSync("rule");
       if (typeof LiveAdvisor !== "undefined") {
         const res = LiveAdvisor.analyze(true);
         if (res && res.isOpening && res.source === "native") {
@@ -860,6 +876,7 @@
         BruteForceGlobal.ANALYSIS_BFDA_THRESHOLD = Math.max(5000, lim);
       }
       UI.syncStrategyControls();
+      notifyParentSync("bfda");
       if (typeof LiveAdvisor !== "undefined") LiveAdvisor.analyze(true);
     },
 
@@ -5162,6 +5179,7 @@
       if (list.length > 500) list.splice(0, list.length - 500);
       Util.saveJson(STORAGE_ANALYSIS_HIST, list);
       this.render();
+      notifyParentSync("history");
     },
 
     maybeRecordFinishedNative(b, m) {
@@ -5910,9 +5928,9 @@
         <div id="jsm-pro-resize-right" title="拖曳右緣調整寬度"></div>
         <div id="jsm-pro-resize-bottom" title="拖曳底緣調整高度"></div>
         <div id="jsm-pro-resize-br" title="拖曳右下角自由放大縮小"></div>
-        <div id="jp-drag-header" class="jp-header">
-          <div>
-            <div class="jp-title">⚡ JSM Pro Suite</div>
+        <div id="jp-drag-header" class="jp-header" style="${IS_EMBED ? "padding:6px 12px !important;min-height:36px !important;" : ""}">
+          <div style="${IS_EMBED ? "display:flex;align-items:center;gap:8px;" : ""}">
+            <div class="jp-title" style="${IS_EMBED ? "font-size:13px !important;" : ""}">${IS_EMBED ? "🧭 工作站引擎" : "⚡ JSM Pro Suite"}</div>
             <div class="jp-ver">v${SUITE_VERSION}</div>
           </div>
           <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
@@ -5927,10 +5945,10 @@
                    </select>`
                 : ""
             }
-            <button id="jp-open-ar-btn" class="jp-btn-purple" title="開啟方案A：實景AR疊加投影＋永遠置頂懸浮小窗(PiP)測試頁" style="padding:4px 7px !important;font-size:11px !important;">🎯 AR投影頁</button>
+            <button id="jp-open-ar-btn" class="jp-btn-purple ${IS_EMBED ? "jp-hidden" : ""}" title="開啟方案A：實景AR疊加投影＋永遠置頂懸浮小窗(PiP)測試頁" style="padding:4px 7px !important;font-size:11px !important;">🎯 AR投影頁</button>
             ${
               IS_STANDALONE
-                ? `<button id="jp-open-orig-btn" title="開啟原版 JSMinesweeper 頁面" style="padding:4px 7px !important;font-size:11px !important;">原版</button>`
+                ? `<button id="jp-open-orig-btn" class="${IS_EMBED ? "jp-hidden" : ""}" title="開啟原版 JSMinesweeper 頁面" style="padding:4px 7px !important;font-size:11px !important;">原版</button>`
                 : `<button id="jp-open-pro-btn" title="開啟乾淨獨立全螢幕工作站 (pro.html)" style="padding:4px 7px !important;font-size:11px !important;">獨立頁</button>`
             }
             <button id="jp-float-btn" class="${IS_STANDALONE ? "jp-hidden" : ""}" title="切換浮動可移動／自由縮放視窗" style="padding:4px 7px !important;font-size:11px !important;">🗗 浮動</button>
@@ -5938,7 +5956,7 @@
             <button id="jp-close-btn" class="${IS_STANDALONE ? "jp-hidden" : ""}" title="收合面板" style="padding:4px 8px !important;">✕</button>
           </div>
         </div>
-        <div class="jp-tabs">
+        <div class="jp-tabs ${IS_EMBED ? "jp-hidden" : ""}">
           <button class="jp-tab-btn active" data-tab="adv">🧭 推薦</button>
           <button class="jp-tab-btn" data-tab="run">🚀 跑盤</button>
           <button class="jp-tab-btn" data-tab="cap">📺 擷取</button>

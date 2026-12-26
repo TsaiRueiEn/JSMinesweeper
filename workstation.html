@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" type="image/png" href="resources/images/flagged.png" />
+  <title>JSM Pro Suite — 獨立全螢幕掃雷分析工作站</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #0b1120;
+      color: #e2e8f0;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      overflow: hidden;
+    }
+    #jsm-sa-boot {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      background: #0b1120;
+      color: #94a3b8;
+      font-size: 14px;
+      z-index: 1;
+    }
+    #jsm-sa-boot strong {
+      color: #38bdf8;
+      font-size: 18px;
+    }
+  </style>
+</head>
+<body>
+  <div id="jsm-sa-boot">
+    <strong>⚡ JSM Pro Suite — 獨立分析工作站</strong>
+    <div id="jsm-sa-boot-msg">正在載入純淨掃雷求解引擎（無原版介面）...</div>
+  </div>
+
+  <!-- 隱藏式最小狀態控項，供 JSMBridge 與自動跑盤/分析模組無縫綁定，完全不顯示原版作者介面 -->
+  <div id="jsm-sa-hidden" style="display:none !important;" aria-hidden="true">
+    <input type="checkbox" id="useSeed" />
+    <input type="text" id="seed" value="" />
+    <input type="checkbox" id="gameTypeZero" checked />
+    <input type="checkbox" id="noGuessMode" />
+    <input type="checkbox" id="fastPlay" />
+    <input type="checkbox" id="hardcore" />
+    <input type="radio" id="beginner" name="boardSize" value="0" />
+    <input type="radio" id="intermediate" name="boardSize" value="1" />
+    <input type="radio" id="expert" name="boardSize" value="2" checked />
+    <input type="radio" id="custom" name="boardSize" value="3" />
+    <input type="text" id="width" value="30" />
+    <input type="text" id="height" value="16" />
+    <input type="text" id="mines" value="99" />
+    <select id="playstyle">
+      <option value="flag">Flagging</option>
+      <option value="noflag" selected>No flagging</option>
+      <option value="eff">Safe efficiency</option>
+      <option value="nfeff">NF efficiency</option>
+    </select>
+    <select id="overlay">
+      <option value="none">None</option>
+      <option value="safety">Safety %</option>
+      <option value="mine" selected>Mine %</option>
+      <option value="zero">Zero %</option>
+    </select>
+    <input type="checkbox" id="showhints" checked />
+    <input type="checkbox" id="autoplay" />
+    <input type="checkbox" id="acceptguesses" />
+    <input type="checkbox" id="early5050" checked />
+    <input type="checkbox" id="useLTR" checked />
+    <input type="checkbox" id="pruneGuesses" checked />
+    <input type="checkbox" id="pruneBruteForce" checked />
+    <input type="checkbox" id="includeDeadTilesBf" checked />
+    <input type="checkbox" id="reuseBruteForce" />
+    <input type="checkbox" id="buildMode" checked />
+    <input type="checkbox" id="lockMineCount" />
+    <input type="checkbox" id="flagIsMine" checked />
+    <input type="radio" id="buildHidden" name="buildType" value="hidden" />
+    <input type="radio" id="buildZero" name="buildType" value="zero" checked />
+    <button type="button" id="NewGame" onclick="apply()">New game</button>
+    <button type="button" id="AnalysisButton" onclick="doAnalysis(true)">Analyse</button>
+    <button type="button" id="selectPlayer" class="selected" onclick="switchToAnalysis(false)">Player</button>
+    <button type="button" id="selectAnalyser" onclick="switchToAnalysis(true)">Analyser</button>
+    <label id="messageLine"></label>
+    <label id="messageLineBottom"></label>
+  </div>
+
+  <!-- 僅載入 13 支純 JS 數學求解引擎（完全不載入原版 main.js 與 main.css） -->
+  <script src="Minesweeper/Utility/PrimeSieve.js"></script>
+  <script src="Minesweeper/Utility/Binomial.js"></script>
+  <script src="Minesweeper/client/Tile.js"></script>
+  <script src="Minesweeper/client/Board.js"></script>
+  <script src="Minesweeper/client/MinesweeperGame.js"></script>
+  <script src="Minesweeper/client/SolutionCounter.js"></script>
+  <script src="Minesweeper/client/solver_probability_engine.js"></script>
+  <script src="Minesweeper/client/Brute_force.js"></script>
+  <script src="Minesweeper/client/BruteForceAnalysis.js"></script>
+  <script src="Minesweeper/client/EfficiencyHelper.js"></script>
+  <script src="Minesweeper/client/FiftyFiftyHelper.js"></script>
+  <script src="Minesweeper/client/LongTermRiskHelper.js"></script>
+  <script src="Minesweeper/client/solver_main.js"></script>
+
+  <script>
+    "use strict";
+
+    // =========================================================================
+    // 無頭式純淨求解引擎轉接層（Headless Engine Adapter）
+    // 取代原版 main.js，提供完整 Board / ServerGame / Solver 介面給 JSM Pro Suite
+    // =========================================================================
+    const MAX_WIDTH = 250;
+    const MAX_HEIGHT = 250;
+    const BINOMIAL_MAX_N = 65000;
+    const BINOMIAL_MAX_K = 1000;
+
+    let binomialCache = new BinomialCache(5000, BINOMIAL_MAX_K, new Binomial(BINOMIAL_MAX_N, BINOMIAL_MAX_K));
+    let oldrng = false;
+    const PLAY_CLIENT_SIDE = true;
+    const BOMB = 9, HIDDEN = 10, FLAGGED = 11, FLAGGED_WRONG = 12, EXPLODED = 13, SKULL = 14, START = 15;
+    const docNgMode = { checked: false };
+    const ngModal = { style: { display: "none" } };
+    const ngText = { innerHTML: "" };
+
+    let board = null;
+    let analysisBoard = null;
+    let analysisMode = false;
+    let canvasLocked = false;
+    let justPressedAnalyse = false;
+    let previousBoardHash = "";
+    let TILE_SIZE = 24;
+    let saSolverTimer = null;
+
+    async function sleep(msec) {
+      return new Promise((resolve) => setTimeout(resolve, msec));
+    }
+
+    function showMessage(text) {
+      const msg = text || "";
+      const m1 = document.getElementById("messageLine");
+      const m2 = document.getElementById("messageLineBottom");
+      if (m1) m1.textContent = msg;
+      if (m2) m2.textContent = msg;
+    }
+
+    function renderTiles() {}
+    function renderHints() {}
+    function updateMineCount() {}
+    function changeTileSize() {}
+    function updateHints() {}
+
+    function getPlayStyleCode() {
+      const val = document.getElementById("playstyle")?.value || "noflag";
+      if (val === "eff") return PLAY_STYLE_EFFICIENCY;
+      if (val === "nfeff") return PLAY_STYLE_NOFLAGS_EFFICIENCY;
+      if (val === "flag") return PLAY_STYLE_FLAGS;
+      return PLAY_STYLE_NOFLAGS;
+    }
+
+    function buildSolverOptions(fullAnalysis = false) {
+      const fastMode = Boolean(document.getElementById("fastPlay")?.checked);
+      return {
+        playStyle: getPlayStyleCode(),
+        fullProbability: true,
+        hardcore: false,
+        guessPruning: true,
+        fullBFDA: Boolean(fullAnalysis),
+        verbose: false,
+        advancedGuessing: !fastMode || Boolean(fullAnalysis)
+      };
+    }
+
+    function syncHiddenSizeControls(width, height, mines) {
+      const wEl = document.getElementById("width");
+      const hEl = document.getElementById("height");
+      const mEl = document.getElementById("mines");
+      if (wEl) wEl.value = String(width);
+      if (hEl) hEl.value = String(height);
+      if (mEl) mEl.value = String(mines);
+
+      const beg = document.getElementById("beginner");
+      const mid = document.getElementById("intermediate");
+      const exp = document.getElementById("expert");
+      const cus = document.getElementById("custom");
+      if (width === 9 && height === 9 && mines === 10 && beg) beg.checked = true;
+      else if (width === 16 && height === 16 && mines === 40 && mid) mid.checked = true;
+      else if (width === 30 && height === 16 && mines === 99 && exp) exp.checked = true;
+      else if (cus) cus.checked = true;
+    }
+
+    async function newGame(width, height, mines, seed = 0, analyse = false) {
+      if (saSolverTimer) {
+        clearTimeout(saSolverTimer);
+        saSolverTimer = null;
+      }
+      const w = Math.max(1, Math.min(MAX_WIDTH, Math.round(Number(width) || 30)));
+      const h = Math.max(1, Math.min(MAX_HEIGHT, Math.round(Number(height) || 16)));
+      const m = Math.max(1, Math.min(w * h - 1, Math.round(Number(mines) || 99)));
+      syncHiddenSizeControls(w, h, m);
+
+      const id = getNextGameID().id;
+      const gameType = document.getElementById("gameTypeZero")?.checked ? "zero" : "safe";
+      board = new Board(id, w, h, m, seed || 0, gameType);
+      analysisMode = false;
+      canvasLocked = false;
+      previousBoardHash = typeof board.getHashValue === "function" ? board.getHashValue() : "";
+
+      const pBtn = document.getElementById("selectPlayer");
+      const aBtn = document.getElementById("selectAnalyser");
+      if (pBtn) pBtn.classList.add("selected");
+      if (aBtn) aBtn.classList.remove("selected");
+      showMessage(`已建立 ${w}×${h}（${m} 雷）新局`);
+
+      if (analyse && document.getElementById("autoplay")?.checked) {
+        startSolver();
+      }
+    }
+
+    function doNewGame(width, height, mines) {
+      const useSeed = document.getElementById("useSeed")?.checked;
+      const seedVal = useSeed ? document.getElementById("seed")?.value || 0 : 0;
+      return newGame(width, height, mines, seedVal, true);
+    }
+
+    function apply() {
+      if (document.getElementById("beginner")?.checked) return doNewGame(9, 9, 10);
+      if (document.getElementById("intermediate")?.checked) return doNewGame(16, 16, 40);
+      if (document.getElementById("expert")?.checked) return doNewGame(30, 16, 99);
+      const w = Number(document.getElementById("width")?.value) || 30;
+      const h = Number(document.getElementById("height")?.value) || 16;
+      const m = Number(document.getElementById("mines")?.value) || 99;
+      return doNewGame(w, h, m);
+    }
+
+    async function switchToAnalysis(gotoAnalysis) {
+      analysisMode = Boolean(gotoAnalysis);
+      const pBtn = document.getElementById("selectPlayer");
+      const aBtn = document.getElementById("selectAnalyser");
+      if (pBtn) pBtn.classList.toggle("selected", !analysisMode);
+      if (aBtn) aBtn.classList.toggle("selected", analysisMode);
+      if (analysisMode && board) {
+        analysisBoard = board;
+        previousBoardHash = typeof board.getHashValue === "function" ? board.getHashValue() : "";
+      }
+    }
+
+    async function doAnalysis(fullAnalysis = true) {
+      if (!board || canvasLocked) return null;
+      canvasLocked = true;
+      const origLog = console.log;
+      try {
+        console.log = () => {};
+        const flagIsMine = Boolean(document.getElementById("flagIsMine")?.checked);
+        const lockMine = Boolean(document.getElementById("lockMineCount")?.checked);
+        const badTile = board.resetForAnalysis(flagIsMine, !lockMine);
+        if (badTile) {
+          showMessage(`Invalid state at ${badTile.asText()}`);
+          return null;
+        }
+        const pe = solver.runProbabilityEngine(board, [], true);
+        if (!pe || pe.finalSolutionsCount === 0n) {
+          showMessage("Board is in an invalid state");
+          return null;
+        }
+        for (const t of board.tiles) {
+          if (t.isCovered()) {
+            const p = pe.getProbability(t);
+            if (typeof t.setProbability === "function") t.setProbability(p);
+            else t.probability = p;
+          }
+        }
+        const reply = await solver(board, buildSolverOptions(fullAnalysis));
+        if (reply && reply.actions) board.nextMoves = reply.actions;
+        previousBoardHash = typeof board.getHashValue === "function" ? board.getHashValue() : "";
+        return reply;
+      } finally {
+        console.log = origLog;
+        canvasLocked = false;
+      }
+    }
+
+    async function sendActionsMessage(message) {
+      if (!board || !message) {
+        canvasLocked = false;
+        return null;
+      }
+      canvasLocked = true;
+      try {
+        const reply = await handleActions(message);
+        if (reply) {
+          applyResults(board, reply);
+          if (reply.header && reply.header.status === WON) {
+            board.setGameWon();
+            const v3 = reply.header.value3BV || 0;
+            const act = reply.header.actions || 0;
+            const eff = act > 0 ? ((v3 / act) * 100).toFixed(2) : "0.00";
+            showMessage(`3BV: ${v3}/${v3},  Actions: ${act},  Efficiency: ${eff}%`);
+          } else if (reply.header && reply.header.status === LOST) {
+            board.setGameLost();
+            const s3 = reply.header.solved3BV || 0;
+            const v3 = reply.header.value3BV || 0;
+            const act = reply.header.actions || 0;
+            const eff = act > 0 ? ((s3 / act) * 100).toFixed(2) : "0.00";
+            showMessage(`3BV: ${s3}/${v3},  Actions: ${act},  Efficiency: ${eff}%`);
+          }
+        }
+        canvasLocked = false;
+
+        if (board && !board.isGameover() && !analysisMode && document.getElementById("autoplay")?.checked) {
+          if (saSolverTimer) clearTimeout(saSolverTimer);
+          const delay = document.getElementById("fastPlay")?.checked ? 0 : 12;
+          saSolverTimer = setTimeout(() => {
+            saSolverTimer = null;
+            startSolver();
+          }, delay);
+        }
+        return reply;
+      } catch (err) {
+        console.error("[Standalone Adapter] sendActionsMessage error:", err);
+        canvasLocked = false;
+        return null;
+      }
+    }
+
+    async function startSolver() {
+      if (!board || board.isGameover() || analysisMode || canvasLocked) return;
+      canvasLocked = true;
+      const origLog = console.log;
+      try {
+        console.log = () => {};
+        if (typeof board.isStarted === "function" && !board.isStarted()) {
+          board.setStarted();
+        }
+        const reply = await solver(board, buildSolverOptions(false));
+        console.log = origLog;
+        if (!reply || !Array.isArray(reply.actions) || reply.actions.length === 0) {
+          canvasLocked = false;
+          return;
+        }
+        const acceptGuesses = Boolean(document.getElementById("acceptguesses")?.checked);
+        const fastPlay = Boolean(document.getElementById("fastPlay")?.checked);
+        const actionsToSend = [];
+        for (const act of reply.actions) {
+          const isSafeAction = act.action === ACTION_FLAG || act.action === ACTION_CHORD || act.prob === 1;
+          if (!isSafeAction && !acceptGuesses) break;
+          actionsToSend.push({ index: board.xy_to_index(act.x, act.y), action: act.action });
+          if (!fastPlay && !isSafeAction) break;
+        }
+        if (actionsToSend.length === 0) {
+          canvasLocked = false;
+          return;
+        }
+        await sendActionsMessage({ header: board.getMessageHeader(), actions: actionsToSend });
+      } catch (err) {
+        console.log = origLog;
+        console.error("[Standalone Adapter] startSolver error:", err);
+        canvasLocked = false;
+      }
+    }
+
+    window.__JSM_SA_SET_BOARD__ = async function (w, h, m) {
+      await newGame(w, h, m, 0, false);
+    };
+
+    // 解析 URL 參數 ?board=WxHxM（預設 30x16x99）
+    function parseBoardParam() {
+      try {
+        const sp = new URLSearchParams(location.search);
+        const raw = sp.get("board");
+        if (raw) {
+          const parts = raw.toLowerCase().split("x").map(Number);
+          if (parts.length === 3 && parts.every((n) => Number.isFinite(n) && n >= 1)) {
+            return {
+              w: Math.min(MAX_WIDTH, Math.round(parts[0])),
+              h: Math.min(MAX_HEIGHT, Math.round(parts[1])),
+              m: Math.min(Math.round(parts[0]) * Math.round(parts[1]) - 1, Math.round(parts[2]))
+            };
+          }
+        }
+      } catch (_) {}
+      return { w: 30, h: 16, m: 99 };
+    }
+
+    // 啟動流程：初始化 solver 內部 API -> 建立預設盤面 -> 載入 jsm_pro_suite.js（強制全螢幕獨立模式）
+    (async function bootStandalone() {
+      try {
+        const msgEl = document.getElementById("jsm-sa-boot-msg");
+        if (msgEl) msgEl.textContent = "正在初始化高精度機率引擎與二項式快取...";
+        await solver(null, {});
+        const spec = parseBoardParam();
+        await newGame(spec.w, spec.h, spec.m, 0, false);
+
+        window.__JSM_PRO_STANDALONE__ = true;
+        window.__JSM_PRO_EMBED__ = location.search.includes("embed=1");
+        if (msgEl) msgEl.textContent = "正在掛載 JSM Pro Suite 全螢幕工作站...";
+        const s = document.createElement("script");
+        s.src = "jsm_pro_suite.js?t=" + Date.now();
+        s.charset = "utf-8";
+        s.onload = () => {
+          const boot = document.getElementById("jsm-sa-boot");
+          if (boot) boot.style.display = "none";
+          const sp = new URLSearchParams(location.search);
+          const initTab = sp.get("tab");
+          if (initTab && window.__JSM_PRO_API__ && window.__JSM_PRO_API__.UI) {
+            window.__JSM_PRO_API__.UI.switchTab(initTab);
+          }
+          if (window.__JSM_PRO_EMBED__ && window.parent && window.parent !== window) {
+            window.parent.postMessage({ type: "jsm-ws-ready" }, "*");
+          }
+        };
+        s.onerror = () => {
+          if (msgEl) msgEl.textContent = "載入 jsm_pro_suite.js 失敗，請重新整理頁面。";
+        };
+        document.body.appendChild(s);
+
+        window.addEventListener("message", (ev) => {
+          const msg = ev.data;
+          if (!msg || typeof msg !== "object" || !window.__JSM_PRO_API__) return;
+          const api = window.__JSM_PRO_API__;
+          if (msg.type === "jsm-parent-tab" && msg.tab && api.UI) {
+            api.UI.switchTab(msg.tab);
+            if (msg.tab === "run" && api.AnalysisStats) api.AnalysisStats.render();
+          } else if (msg.type === "jsm-parent-sync") {
+            if (msg.ruleMode && api.AutoRunner && api.AutoRunner.ruleMode !== msg.ruleMode) {
+              api.AutoRunner.ruleMode = msg.ruleMode;
+              api.AutoRunner.openingZero = msg.ruleMode !== "classic";
+              const ctrl = api.JSMBridge.findControls();
+              if (ctrl.gameTypeZeroChk) ctrl.gameTypeZeroChk.checked = api.AutoRunner.openingZero;
+              if (api.AutoRunner.goal === "winrate") api.AutoRunner.openingMode = api.AutoRunner.openingZero ? "pos_3_3" : "pos_0_0";
+            }
+            if (msg.mode && api.LiveAdvisor && api.LiveAdvisor.mode !== msg.mode) {
+              api.LiveAdvisor.mode = msg.mode;
+              api.AutoRunner.goal = msg.mode;
+            }
+            if (typeof msg.bfdaLimit === "number" && api.AutoRunner && api.AutoRunner.bfdaLimit !== msg.bfdaLimit) {
+              api.AutoRunner.bfdaLimit = msg.bfdaLimit;
+              if (typeof BruteForceGlobal !== "undefined") {
+                BruteForceGlobal.PLAY_BFDA_THRESHOLD = msg.bfdaLimit;
+                BruteForceGlobal.ANALYSIS_BFDA_THRESHOLD = Math.max(5000, msg.bfdaLimit);
+              }
+            }
+            if (api.UI) api.UI.syncStrategyControls();
+            if (api.AnalysisStats) api.AnalysisStats.render();
+            if (api.LiveAdvisor && api.UI && api.UI.activeTab === "adv") api.LiveAdvisor.analyze(true);
+          }
+        });
+      } catch (err) {
+        console.error("[Standalone Boot] Failed:", err);
+        const msgEl = document.getElementById("jsm-sa-boot-msg");
+        if (msgEl) msgEl.textContent = "初始化失敗：" + (err && err.message ? err.message : String(err));
+      }
+    })();
+  </script>
+</body>
+</html>

@@ -916,7 +916,8 @@
       </div>
 
       <div class="ar-primary-actions">
-        <button id="ar-btn-share" class="btn-primary">📡 分享遊戲畫面</button>
+        <button id="ar-btn-share" class="btn-primary" title="選擇分享遊戲視窗（預設直接開啟「視窗」分頁，方便挑選 Minesweeper Online）">📡 分享遊戲畫面</button>
+        <button id="ar-btn-rebind" class="btn-amber" title="免重選視窗！直接沿用目前視窗重新掃描對齊最新盤面並清除誤判（快捷鍵 R）；若尚未連線則開啟視窗選擇器">🔄 重綁盤面</button>
         <button id="ar-btn-pip" class="btn-pip">🪟 彈出置頂窗</button>
         <button id="ar-btn-sim" class="btn-green">🎮 體驗盤</button>
         <button id="ar-btn-stop" class="btn-red hidden">⏹ 停止</button>
@@ -1781,6 +1782,13 @@
         pendingGrid: null,
         pendingResetCount: 0,
         invalidStreak: 0,
+        rollbackStreak: 0,
+        lastAutoRebindTs: 0,
+        isRebinding: false,
+        lastStreamW: 0,
+        lastStreamH: 0,
+        boundWinLabel: "",
+        pipToastTimer: null,
         healedCellCount: 0,
         trackedActions: 0,
         trackedBaselineMidGame: false,
@@ -2102,9 +2110,23 @@
 
         updateSourceUI() {
           const src = this.getMediaSource();
+          const vTrack = this.stream && this.stream.getVideoTracks()[0];
+          const streamLive = Boolean(vTrack && vTrack.readyState === "live");
           $("ar-welcome").classList.toggle("hidden", Boolean(src));
           $("ar-btn-stop").classList.toggle("hidden", !this.stream);
           $("ar-btn-exec1").classList.toggle("hidden", !SimGame.active);
+
+          const shareBtn = $("ar-btn-share");
+          if (shareBtn) {
+            shareBtn.textContent = streamLive ? "📡 切換視窗" : "📡 分享遊戲畫面";
+          }
+          const rebindBtn = $("ar-btn-rebind");
+          if (rebindBtn) {
+            rebindBtn.textContent = streamLive ? "🔄 重綁盤面" : "🔄 重綁／連線";
+            rebindBtn.title = streamLive
+              ? "免重選視窗！直接沿用目前視窗重新掃描對齊最新盤面並清除誤判（快捷鍵 R）"
+              : "若已載入體驗盤／截圖將直接重綁；否則開啟視窗選擇器（優先「視窗」分頁）";
+          }
 
           const badge = $("ar-source-badge");
           if (!src) {
@@ -2112,7 +2134,8 @@
             badge.style.color = "#94a3b8";
             badge.style.borderColor = "rgba(148,163,184,0.18)";
           } else if (src.kind === "screen") {
-            badge.textContent = `🟢 實景分享中 (${this.cols}×${this.rows})`;
+            const winTag = this.boundWinLabel ? `已綁定 ${this.boundWinLabel}` : "已綁定視窗";
+            badge.textContent = `🟢 ${winTag} (${this.cols}×${this.rows})`;
             badge.style.color = "#4ade80";
             badge.style.borderColor = "rgba(74,222,128,0.45)";
           } else if (src.kind === "sim") {
@@ -2138,6 +2161,7 @@
           this.pendingGrid = null;
           this.pendingResetCount = 0;
           this.invalidStreak = 0;
+          this.rollbackStreak = 0;
           this.healedCellCount = 0;
           this.trackedActions = 0;
           this.trackedBaselineMidGame = false;
@@ -2148,6 +2172,36 @@
           this.lastSig = "";
           const sp = $("ar-shield-pill");
           if (sp) sp.classList.add("hidden");
+        },
+
+        formatBoundWindowLabel(track) {
+          if (!track) return "";
+          const raw = String(track.label || "").trim();
+          const surf = typeof track.getSettings === "function" ? (track.getSettings().displaySurface || "") : "";
+          // Chrome 視窗串流 label 常為 "window:12345:0" 或視窗標題
+          if (!raw || /^(window|screen|web-contents-media-stream):/i.test(raw)) {
+            if (surf === "window") return "遊戲視窗";
+            if (surf === "browser") return "分頁畫面";
+            if (surf === "monitor") return "整個螢幕";
+            return "";
+          }
+          if (/minesweeper/i.test(raw)) return "Minesweeper Online";
+          return raw.length > 22 ? raw.slice(0, 21) + "…" : raw;
+        },
+
+        flashPipToast(msg) {
+          if (!this.pipWin || this.pipWin.closed) return;
+          const el = this.pipWin.document.getElementById("pip-rebind-msg");
+          if (!el) return;
+          el.textContent = msg;
+          el.style.display = "inline-flex";
+          if (this.pipToastTimer) clearTimeout(this.pipToastTimer);
+          this.pipToastTimer = setTimeout(() => {
+            if (this.pipWin && !this.pipWin.closed) {
+              const e2 = this.pipWin.document.getElementById("pip-rebind-msg");
+              if (e2) e2.style.display = "none";
+            }
+          }, 2600);
         },
 
         // =====================================================================
@@ -2359,28 +2413,85 @@
               this.setStageTip("目前瀏覽器不支援螢幕分享，請改用電腦版 Chrome / Edge。", "#f87171");
               return;
             }
+            // 優先導向「視窗 (Window)」分頁，方便直接點選 Minesweeper Online App 視窗（Game #... - Minesweeper Online）
             const stream = await navigator.mediaDevices.getDisplayMedia({
-              video: { cursor: "never", frameRate: { ideal: 15, max: 30 } },
-              audio: false
+              video: {
+                displaySurface: "window",
+                cursor: "never",
+                frameRate: { ideal: 15, max: 30 }
+              },
+              audio: false,
+              surfaceSwitching: "include",
+              selfBrowserSurface: "exclude"
             });
             this.stopScreenShare(false);
             SimGame.stop();
             this.stillCanvas = null;
             this.resetTemporalState();
             this.stream = stream;
+            const vTrack = stream.getVideoTracks()[0];
+            this.boundWinLabel = this.formatBoundWindowLabel(vTrack);
             const vid = $("ar-capture-video");
             vid.srcObject = stream;
             await vid.play();
-            stream.getVideoTracks()[0].addEventListener("ended", () => this.stopScreenShare(true));
+            this.lastStreamW = vid.videoWidth || 0;
+            this.lastStreamH = vid.videoHeight || 0;
+            if (vTrack) vTrack.addEventListener("ended", () => this.stopScreenShare(true));
 
             this.updateSourceUI();
             this.setStageTip("📡 正在自動掃描並對齊你的踩地雷格線...", "#38bdf8");
             await new Promise((r) => setTimeout(r, 240));
-            this.autoDetectBoard();
+            this.autoDetectBoard(false, true);
             await this.captureAndAnalyze(true);
             if (!this.autoSync) this.toggleAutoSync(true);
+            this.flashPipToast(`✅ 已連線 (${this.cols}×${this.rows})`);
           } catch (err) {
             this.setCapMsg(`已取消分享：${err.message || err}`, "#fbbf24");
+          }
+        },
+
+        // 一鍵「免重選視窗」原地重綁盤面：沿用目前仍活著的視窗串流，清除殘留誤判並全畫面重新鎖縫
+        async rebindBoardInPlace(silent = false) {
+          if (this.isRebinding) return false;
+          const vTrack = this.stream && this.stream.getVideoTracks()[0];
+          const streamLive = Boolean(vTrack && vTrack.readyState === "live");
+          const hasAnySrc = streamLive || SimGame.active || Boolean(this.stillCanvas);
+
+          if (!hasAnySrc) {
+            if (!silent) {
+              this.setStageTip("📡 目前尚未綁定遊戲視窗，為你開啟「視窗」選擇器（請選 Minesweeper Online 視窗）...", "#38bdf8");
+              await this.startScreenShare();
+            }
+            return false;
+          }
+
+          this.isRebinding = true;
+          this.lastAutoRebindTs = Date.now();
+          try {
+            this.resetTemporalState();
+            const src = this.getMediaSource();
+            if (src && src.kind === "screen") {
+              this.lastStreamW = src.w;
+              this.lastStreamH = src.h;
+              this.boundWinLabel = this.formatBoundWindowLabel(vTrack);
+            }
+            this.autoDetectBoard(false, true);
+            await this.captureAndAnalyze(true);
+            if (streamLive && !this.autoSync) this.toggleAutoSync(true);
+            this.updateSourceUI();
+            this.renderMainCanvas();
+            this.renderPipFrame();
+
+            const fitTxt = this.lastFitScore > 0 ? `（貼合 ${this.lastFitScore}%）` : "";
+            const okMsg = silent
+              ? `🔄 偵測到視窗尺寸或盤面偏移，已自動免重選重綁最新盤面 ${this.cols}×${this.rows}${fitTxt}`
+              : `✅ 已免重選視窗完成重綁！盤面已維持最新 ${this.cols}×${this.rows}${fitTxt}`;
+            this.setStageTip(okMsg, "#4ade80");
+            this.setCapMsg(okMsg, "#4ade80");
+            this.flashPipToast(`✅ 已重綁 ${this.cols}×${this.rows}${fitTxt}`);
+            return true;
+          } finally {
+            this.isRebinding = false;
           }
         },
 
@@ -2389,6 +2500,9 @@
             this.stream.getTracks().forEach((t) => t.stop());
             this.stream = null;
           }
+          this.boundWinLabel = "";
+          this.lastStreamW = 0;
+          this.lastStreamH = 0;
           const vid = $("ar-capture-video");
           if (vid) vid.srcObject = null;
           if (this.autoSync) this.toggleAutoSync(false);
@@ -2861,7 +2975,7 @@
           return best;
         },
 
-        autoDetectBoard(forceUnlock = false) {
+        autoDetectBoard(forceUnlock = false, relocateEvenIfLocked = false) {
           const frame = this.grabFrame();
           if (!frame) return;
           if (forceUnlock) {
@@ -2869,7 +2983,8 @@
             this.autoDetectDims = true;
             this.syncDimInputs();
           }
-          if (this.customDimLocked || !this.autoDetectDims) {
+          const lockedMode = this.customDimLocked || !this.autoDetectDims;
+          if (lockedMode && !relocateEvenIfLocked) {
             this.snapRoiToGrid(false);
             this.captureAndAnalyze(true);
             return;
@@ -3027,10 +3142,27 @@
 
           const prevC = this.cols, prevR = this.rows, prevM = this.mines;
           const roughX = best.x0 * step, roughY = best.y0 * step;
-          const roughW = best.pitch * best.cols * step, roughH = best.pitch * best.rows * step;
-          const subRef = this.refineSubPixelBoard(frame, roughX, roughY, roughW, roughH, best.pitch * step, false);
+          const roughPitch = best.pitch * step;
+          const roughW = roughPitch * (lockedMode ? prevC : best.cols);
+          const roughH = roughPitch * (lockedMode ? prevR : best.rows);
+          const subRef = this.refineSubPixelBoard(frame, roughX, roughY, roughW, roughH, roughPitch, lockedMode);
 
-          let fCols = best.cols, fRows = best.rows, fPitch = best.pitch * step;
+          if (lockedMode) {
+            if (subRef) {
+              this.setRoiPixels(subRef.x, subRef.y, subRef.w, subRef.h);
+              this.lastFitScore = subRef.fitPct;
+            } else {
+              this.setRoiPixels(roughX, roughY, Math.round(roughW), Math.round(roughH));
+              this.snapRoiToGrid(true);
+            }
+            this.cols = prevC; this.rows = prevR; this.mines = prevM;
+            this.syncDimInputs();
+            this.updateFitBadge();
+            this.setCapMsg(`✅ 已重定位鎖定盤面 ${prevC}×${prevR}（${prevM} 雷・貼合度 ${this.lastFitScore}%）`, this.lastFitScore >= 75 ? "#4ade80" : "#fbbf24");
+            return;
+          }
+
+          let fCols = best.cols, fRows = best.rows, fPitch = roughPitch;
           if (subRef) {
             this.setRoiPixels(subRef.x, subRef.y, subRef.w, subRef.h);
             fCols = subRef.cols;
@@ -3092,20 +3224,29 @@
             return [data[idx], data[idx + 1], data[idx + 2]];
           };
           const lumOf = (r, g, b) => r * 0.299 + g * 0.587 + b * 0.114;
-          const measureBevel = (e) => {
-            let tl = 0, br = 0;
-            const pts = [0.16, 0.32, 0.5, 0.68];
+          // 同時分軸計算垂直(上-下)與水平(左-右)斜角亮度差，防止 1~2px 偏移時鄰格單邊高光滲入把已開格誤判成未開 H
+          const measureBevelAxes = (e) => {
+            let tSum = 0, bSum = 0, lSum = 0, rSum = 0;
+            const pts = [0.18, 0.35, 0.52, 0.68];
             for (const t of pts) {
               const [r1, g1, b1] = px(x0 + cw * t, y0 + ch * e);
               const [r2, g2, b2] = px(x0 + cw * e, y0 + ch * t);
               const [r3, g3, b3] = px(x0 + cw * (1 - t), y0 + ch * (1 - e));
               const [r4, g4, b4] = px(x0 + cw * (1 - e), y0 + ch * (1 - t));
-              tl += (lumOf(r1, g1, b1) + lumOf(r2, g2, b2)) * 0.5;
-              br += (lumOf(r3, g3, b3) + lumOf(r4, g4, b4)) * 0.5;
+              tSum += lumOf(r1, g1, b1);
+              lSum += lumOf(r2, g2, b2);
+              bSum += lumOf(r3, g3, b3);
+              rSum += lumOf(r4, g4, b4);
             }
-            return (tl - br) / pts.length;
+            const v = (tSum - bSum) / pts.length;
+            const h = (lSum - rSum) / pts.length;
+            return { v, h, avg: (v + h) * 0.5 };
           };
-          const bevel = Math.max(measureBevel(0.06), measureBevel(0.11));
+          const bOut = measureBevelAxes(0.06);
+          const bIn = measureBevelAxes(0.11);
+          const bevelV = Math.max(bOut.v, bIn.v);
+          const bevelH = Math.max(bOut.h, bIn.h);
+          const bevel = Math.max(bOut.avg, bIn.avg);
           const bgLums = [[0.22, 0.22], [0.78, 0.22], [0.22, 0.78], [0.78, 0.78]]
             .map(([fx, fy]) => { const [r, g, b] = px(x0 + cw * fx, y0 + ch * fy); return lumOf(r, g, b); })
             .sort((a, b) => a - b);
@@ -3146,7 +3287,7 @@
           // 偵測經典白底黑邊滑鼠游標（格內中央同時出現高對比純白與純黑，但非紅旗且背景非純白）
           const cursorLike = rPureWhite >= 0.035 && rPureBlack >= 0.025 && (red / t) < 0.03 && bgLum < 236;
           return {
-            bevel, bgLum, lumStd, cursorLike, rPureWhite, rPureBlack,
+            bevel, bevelV, bevelH, bgLum, lumStd, cursorLike, rPureWhite, rPureBlack,
             rRed: red / t, rBlue: blue / t, rGreen: green / t, rDarkBlue: dblue / t,
             rMaroon: maroon / t, rTeal: teal / t, rPurple: purple / t, rBlack: black / t,
             rNeutralHigh: nhigh / t, rNeutralMid: nmid / t,
@@ -3174,7 +3315,16 @@
             }
             if (bestLbl !== null && bestDist < 0.38) return bestLbl === "H" || bestLbl === "F" ? bestLbl : Number(bestLbl);
           }
-          if (f.bevel > 18) return f.rRed > 0.035 && (f.rBlack > 0.012 || f.rRed > 0.065) ? "F" : "H";
+          // 雙軸 3D 凸起判斷（上下與左右同時有斜角才算真正未開格，杜絕鄰格單邊反光滲入造成已開格誤判 H）
+          const isRaised = f.bevel > 18 && Math.min(f.bevelV, f.bevelH) > 8;
+          const nonRedBest = [
+            { n: 1, s: f.rBlue }, { n: 2, s: f.rGreen },
+            { n: 4, s: f.rDarkBlue }, { n: 5, s: f.rMaroon },
+            { n: 6, s: f.rTeal }, { n: 7, s: f.rPurple }
+          ].sort((a, b) => b.s - a.s)[0];
+          // 格內已有明確非紅數字色（1/2/4/5/6/7）時，直接判為已開數字，絕不因微偏移被誤判成未開 H
+          if (nonRedBest.s > 0.055 && !(isRaised && f.rRed > 0.035)) return nonRedBest.n;
+          if (isRaised) return f.rRed > 0.035 && (f.rBlack > 0.012 || f.rRed > 0.065) ? "F" : "H";
           if (f.rRed > 0.035 && f.rBlack > 0.025) return "F";
           const cands = [
             { n: 1, s: f.rBlue }, { n: 2, s: f.rGreen }, { n: 3, s: f.rRed },
@@ -3791,7 +3941,7 @@
               ? this.stableValidGrid
               : null;
 
-          // 先檢查是否為「開新局重置」（先前已開格有 >45% 同時變回未開，或全盤歸零）
+          // 先檢查是否為「開新局重置」（支援前期僅開 1~5 格就爆雷重開的小局，避免舊局殘影疊到新局！）
           let isReset = false;
           if (prev) {
             let prevRev = 0, reverted = 0, curRev = 0;
@@ -3804,12 +3954,21 @@
                 if (typeof grid[r][c] === "number") curRev++;
               }
             }
-            if (prevRev > 0 && ((curRev === 0 && reverted === prevRev) || (reverted >= 6 && reverted / prevRev > 0.45))) {
+            if (
+              prevRev > 0 &&
+              (
+                (curRev === 0 && reverted === prevRev) ||
+                (reverted >= 2 && reverted / prevRev > 0.55) ||
+                (reverted >= 6 && reverted / prevRev > 0.45) ||
+                (prevRev <= 2 && reverted === prevRev && curRev > 0)
+              )
+            ) {
               if (force || ++this.pendingResetCount >= 2) {
                 isReset = true;
                 this.stableValidGrid = null;
                 this.pendingGrid = null;
                 this.pendingResetCount = 0;
+                this.rollbackStreak = 0;
               } else {
                 // 單幀閃爍先保留舊盤，防止切換視窗瞬間誤判開新局
                 return { grid: prev.map((r) => r.slice()), healed: reverted, isReset: false, heldTransient: true };
@@ -3829,6 +3988,12 @@
                 healed++;
               }
             }
+          }
+
+          // 手動強制刷新／重綁時直接信任最新原始像素，不再套用舊盤鎖定、偽 0 覆蓋或 2 幀延遲
+          if (force) {
+            this.pendingGrid = null;
+            return { grid, healed, isReset, heldTransient: false };
           }
 
           // 第 2 層：同局「已翻開數字不可逆鎖定」（滑鼠經過已開數字時絕不讓它變成 H/F 或錯數字！）
@@ -3851,35 +4016,33 @@
             }
           }
 
-          // 第 3 層：排除數學上不可能的「懸停/按壓偽 0」（未開格因滑鼠懸停或雙鍵按壓變平時會被誤看成 0，但真實 0 絕不會貼著 2+ 顆未開格或旗子！）
-          for (let pass = 0; pass < 2; pass++) {
-            const fakeZeros = [];
-            for (let r = 0; r < rows; r++) {
-              for (let c = 0; c < cols; c++) {
-                if (grid[r][c] !== 0) continue;
-                if (refPrev && refPrev[r][c] === 0) continue; // 已穩定確認的真 0 不動
-                let adjH = 0, adjF = 0, adjRev = 0;
-                for (let dr = -1; dr <= 1; dr++) {
-                  for (let dc = -1; dc <= 1; dc++) {
-                    if (!dr && !dc) continue;
-                    const nr = r + dr, nc = c + dc;
-                    if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
-                    const nv = grid[nr][nc];
-                    if (nv === "H") adjH++;
-                    else if (nv === "F") adjF++;
-                    else if (typeof nv === "number") adjRev++;
-                  }
-                }
-                if (adjF > 0 || adjH >= 2 || (adjH === 1 && adjRev < 5)) {
-                  fakeZeros.push([r, c]);
+          // 第 3 層：僅排除真正孤立的「懸停/按壓偽 0」（單輪且絕不把貼近已開格的真實新開 0 抹回 H！）
+          const fakeZeros = [];
+          for (let r = 0; r < rows; r++) {
+            for (let c = 0; c < cols; c++) {
+              if (grid[r][c] !== 0) continue;
+              if (refPrev && refPrev[r][c] === 0) continue; // 已穩定確認的真 0 不動
+              let adjH = 0, adjF = 0, adjRev = 0;
+              for (let dr = -1; dr <= 1; dr++) {
+                for (let dc = -1; dc <= 1; dc++) {
+                  if (!dr && !dc) continue;
+                  const nr = r + dr, nc = c + dc;
+                  if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+                  const nv = grid[nr][nc];
+                  if (nv === "H") adjH++;
+                  else if (nv === "F") adjF++;
+                  else if (typeof nv === "number") adjRev++;
                 }
               }
+              // 真實 0 至少會連帶翻開 3~8 顆鄰格（角落也至少有 2~3 顆已開鄰格）；僅孤立偽 0（0 顆已開鄰格，或 <=1 顆已開且周圍 >=3 顆未開）才攔截
+              if ((adjRev === 0 && (adjH >= 2 || adjF >= 1)) || (adjRev <= 1 && adjH >= 3)) {
+                fakeZeros.push([r, c]);
+              }
             }
-            if (!fakeZeros.length) break;
-            for (const [r, c] of fakeZeros) {
-              grid[r][c] = refPrev ? refPrev[r][c] : "H";
-              healed++;
-            }
+          }
+          for (const [r, c] of fakeZeros) {
+            grid[r][c] = refPrev ? refPrev[r][c] : "H";
+            healed++;
           }
 
           // 第 4 層：即時自動同步下的「未開格變化 2 幀防抖」（滑鼠快速劃過盤面造成 1 幀誤判直接攔截，絕不跳動！）
@@ -4036,6 +4199,22 @@
           const t0 = performance.now();
           const frame = this.grabFrame();
           if (!frame) return;
+
+          // 偵測外部視窗解析度變動（例如 Minesweeper Online 視窗縮放／最大化），自動免重選視窗無感重綁！
+          if (!force && !this.isRebinding && frame.kind === "screen") {
+            if (this.lastStreamW > 0 && (frame.vw !== this.lastStreamW || frame.vh !== this.lastStreamH)) {
+              this.lastStreamW = frame.vw;
+              this.lastStreamH = frame.vh;
+              if (Date.now() - this.lastAutoRebindTs > 1500) {
+                await this.rebindBoardInPlace(true);
+                return;
+              }
+            } else {
+              this.lastStreamW = frame.vw;
+              this.lastStreamH = frame.vh;
+            }
+          }
+
           const p = this.getRoiPixels();
           const ox = p.fx - p.x, oy = p.fy - p.y;
           const cw = p.fw / this.cols, ch = p.fh / this.rows;
@@ -4106,8 +4285,9 @@
 
           let res = await this.analyzeBoard(buildBoardFromGrid(grid, this.lastAnomalies));
 
-          // 若滑鼠停在某顆未開格造成局部矛盾，自動嘗試回滾本次新增異動格以保住合法盤面！
-          if (!res.valid && this.mouseShield && this.stableValidGrid && this.stableValidGrid.length === this.rows && this.stableValidGrid[0].length === this.cols) {
+          // 若滑鼠短暫遮擋造成局部矛盾，最多只允許回滾 2 幀（避免舊版無限回滾導致已開格永久被鎖回 H！）
+          let usedRollback = false;
+          if (!force && !res.valid && this.mouseShield && this.rollbackStreak < 2 && this.stableValidGrid && this.stableValidGrid.length === this.rows && this.stableValidGrid[0].length === this.cols) {
             const changed = [];
             for (let r = 0; r < this.rows; r++) {
               for (let c = 0; c < this.cols; c++) {
@@ -4125,6 +4305,8 @@
                 this.lastAnomalies = rolledAnom;
                 res = res2;
                 healedCount += changed.length;
+                usedRollback = true;
+                this.rollbackStreak++;
               }
             }
           }
@@ -4132,13 +4314,21 @@
           res.elapsedMs = Math.round(performance.now() - t0);
           res.anomalies = anoms.length;
 
-          // 零閃爍保底：若為即時同步中短暫滑鼠遮擋／按壓動畫導致無解，先沿用上一幀合法 AR 投影（最多保持 ~3 秒），絕不閃爍清空畫面！
-          if (!res.valid && this.mouseShield && !force && this.lastValidResult && this.invalidStreak < 14) {
+          // 零閃爍保底＋卡住自動無感重綁：連續異常 >= 4 幀或回滾上限後仍無解，自動免重選視窗重新掃描對齊！
+          if (!res.valid && !force) {
             this.invalidStreak++;
-            showShield("🛡 已攔截滑鼠／按壓干擾（投影穩定保持）");
-            this.renderMainCanvas();
-            this.renderPipFrame();
-            return;
+            if (!this.isRebinding && frame.kind === "screen" &&
+                (this.invalidStreak >= 4 || (this.rollbackStreak >= 2 && this.invalidStreak >= 2)) &&
+                Date.now() - this.lastAutoRebindTs > 4500) {
+              await this.rebindBoardInPlace(true);
+              return;
+            }
+            if (this.mouseShield && this.lastValidResult && this.invalidStreak < 14) {
+              showShield("🛡 已攔截滑鼠／按壓干擾（投影穩定保持）");
+              this.renderMainCanvas();
+              this.renderPipFrame();
+              return;
+            }
           }
 
           if (res.valid) {
@@ -4155,7 +4345,10 @@
               this.activeGameSnap = null;
             }
 
-            this.invalidStreak = 0;
+            if (!usedRollback) {
+              this.invalidStreak = 0;
+              this.rollbackStreak = 0;
+            }
             const totalSafeAll = Math.max(1, this.cols * this.rows - this.mines);
             const revNow = res.boardSnapshot ? res.boardSnapshot.tiles.reduce((acc, t) => acc + (!t.isCovered() ? 1 : 0), 0) : 0;
             const obs3BV = res.boardSnapshot ? this.computeObserved3BV(res.boardSnapshot) : 0;
@@ -4955,8 +5148,13 @@
             pipWin.document.head.appendChild(style);
             pipWin.document.body.innerHTML = `
               <div class="bar">
-                <div style="font-weight:800;color:#facc15;">🎯 JSM Pro AR 置頂窗</div>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span style="font-weight:800;color:#facc15;">🎯 JSM Pro AR 置頂窗</span>
+                  <span id="pip-rebind-msg" style="display:none;align-items:center;padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:700;background:rgba(20,83,45,0.85);border:1px solid #4ade80;color:#86efac;"></span>
+                </div>
                 <div class="btns">
+                  <button id="pip-rebind" style="background:#b45309;border-color:#f59e0b;" title="免重選視窗！直接重新掃描對齊目前視窗並清除誤判（快捷鍵 R）">🔄重綁</button>
+                  <button id="pip-switch-win" style="background:#0369a1;border-color:#38bdf8;" title="切換分享視窗（預設直接開啟「視窗」分頁，優先選 Minesweeper Online）">📡換窗</button>
                   <button data-m="winrate" class="${this.mode === "winrate" ? "on" : ""}">🏆穩贏</button>
                   <button data-m="efficiency" class="${this.mode === "efficiency" ? "on" : ""}">⚡高效</button>
                   <button data-m="speed" class="${this.mode === "speed" ? "on" : ""}">⏱極速</button>
@@ -4977,6 +5175,17 @@
               </div>
             `;
             this.pipCanvas = pipWin.document.getElementById("pip-canvas");
+            pipWin.document.getElementById("pip-rebind").addEventListener("click", () => this.rebindBoardInPlace(false));
+            pipWin.document.getElementById("pip-switch-win").addEventListener("click", () => this.startScreenShare());
+            pipWin.addEventListener("keydown", (ev) => {
+              if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
+              const tag = ev.target && ev.target.tagName;
+              if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+              if (ev.key === "r" || ev.key === "R") {
+                ev.preventDefault();
+                this.rebindBoardInPlace(false);
+              }
+            });
             pipWin.document.querySelectorAll("button[data-m]").forEach((btn) => {
               btn.addEventListener("click", () => {
                 this.setMode(btn.dataset.m);
@@ -5149,6 +5358,18 @@
             b.addEventListener("click", () => this.setAppTab(b.dataset.app));
           });
           $("ar-btn-share").addEventListener("click", () => { if (this.appTab !== "ar") this.setAppTab("ar"); this.startScreenShare(); });
+          $("ar-btn-rebind").addEventListener("click", () => { if (this.appTab !== "ar") this.setAppTab("ar"); this.rebindBoardInPlace(false); });
+          window.addEventListener("keydown", (ev) => {
+            if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
+            const tag = ev.target && ev.target.tagName;
+            if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+            if (ev.key === "r" || ev.key === "R") {
+              if (this.appTab === "ar") {
+                ev.preventDefault();
+                this.rebindBoardInPlace(false);
+              }
+            }
+          });
           $("ar-wel-share").addEventListener("click", () => this.startScreenShare());
           $("ar-btn-stop").addEventListener("click", () => this.stopScreenShare(true));
           $("ar-btn-sim").addEventListener("click", () => { if (this.appTab !== "ar") this.setAppTab("ar"); this.startSimulator(); });

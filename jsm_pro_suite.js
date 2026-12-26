@@ -1,8 +1,8 @@
 (function () {
   "use strict";
 
-  // JSMinesweeper Pro Suite (GitHub Pages) | Version: 2026.12.23-2338
-  const SUITE_VERSION = "2026.12.26-2040";
+  // JSMinesweeper Pro Suite (GitHub Pages) | Version: 2026.12.26-2200
+  const SUITE_VERSION = "2026.12.26-2200";
   const IS_STANDALONE = Boolean(window.__JSM_PRO_STANDALONE__);
   const IS_EMBED = Boolean(window.__JSM_PRO_EMBED__);
   const notifyParentSync = (reason) => {
@@ -1428,8 +1428,10 @@
         this.stopShare();
         this.resetTemporalState();
         this.stream = await navigator.mediaDevices.getDisplayMedia({
-          video: { cursor: "never", frameRate: { ideal: 10, max: 15 } },
-          audio: false
+          video: { displaySurface: "window", cursor: "never", frameRate: { ideal: 10, max: 15 } },
+          audio: false,
+          surfaceSwitching: "include",
+          selfBrowserSurface: "exclude"
         });
         this.video.srcObject = this.stream;
         await this.video.play();
@@ -2689,24 +2691,29 @@
       };
       const lumOf = (r, g, b) => r * 0.299 + g * 0.587 + b * 0.114;
 
-      // 同時取外緣 (6%) 與內斜角 (11%) 兩組採樣，確保 16px 與 24~36px 磚塊皆能精準偵測 3D 凸起
-      const measureBevel = (edgeOffset) => {
-        let tlSum = 0;
-        let brSum = 0;
-        const pts = [0.16, 0.32, 0.5, 0.68];
+      // 分軸計算垂直(上-下)與水平(左-右)斜角亮度差，防止 1~2px 偏移時鄰格單邊高光滲入把已開格誤判成未開 H
+      const measureBevelAxes = (edgeOffset) => {
+        let tSum = 0, bSum = 0, lSum = 0, rSum = 0;
+        const pts = [0.18, 0.35, 0.52, 0.68];
         for (const t of pts) {
           const [r1, g1, b1] = px(x0 + cw * t, y0 + ch * edgeOffset);
           const [r2, g2, b2] = px(x0 + cw * edgeOffset, y0 + ch * t);
           const [r3, g3, b3] = px(x0 + cw * (1 - t), y0 + ch * (1 - edgeOffset));
           const [r4, g4, b4] = px(x0 + cw * (1 - edgeOffset), y0 + ch * (1 - t));
-          tlSum += (lumOf(r1, g1, b1) + lumOf(r2, g2, b2)) * 0.5;
-          brSum += (lumOf(r3, g3, b3) + lumOf(r4, g4, b4)) * 0.5;
+          tSum += lumOf(r1, g1, b1);
+          lSum += lumOf(r2, g2, b2);
+          bSum += lumOf(r3, g3, b3);
+          rSum += lumOf(r4, g4, b4);
         }
-        return (tlSum - brSum) / pts.length;
+        const v = (tSum - bSum) / pts.length;
+        const h = (lSum - rSum) / pts.length;
+        return { v, h, avg: (v + h) * 0.5 };
       };
-      const bevelOuter = measureBevel(0.06);
-      const bevelInner = measureBevel(0.11);
-      const bevel = Math.max(bevelOuter, bevelInner);
+      const bevelOuter = measureBevelAxes(0.06);
+      const bevelInner = measureBevelAxes(0.11);
+      const bevelV = Math.max(bevelOuter.v, bevelInner.v);
+      const bevelH = Math.max(bevelOuter.h, bevelInner.h);
+      const bevel = Math.max(bevelOuter.avg, bevelInner.avg);
 
       // 估計格內背景亮度（取格內四角中位數，避開中央數字筆畫）
       const bgCoords = [
@@ -2802,6 +2809,8 @@
 
       return {
         bevel,
+        bevelV,
+        bevelH,
         bgLum,
         lumStd,
         cursorLike,
@@ -2865,8 +2874,19 @@
         }
       }
 
-      // 3D 凸起格：區分旗子 F 與未開 H
-      const isRaised = f.bevel > 18;
+      // 雙軸 3D 凸起判斷：先檢查明確非紅數字色（1/2/4/5/6/7），杜絕鄰格單邊高光滲入誤判未開 H
+      const isRaised = f.bevel > 18 && Math.min(f.bevelV, f.bevelH) > 8;
+      const nonRedBest = [
+        { num: 1, score: f.rBlue },
+        { num: 2, score: f.rGreen },
+        { num: 4, score: f.rDarkBlue },
+        { num: 5, score: f.rMaroon },
+        { num: 6, score: f.rTeal },
+        { num: 7, score: f.rPurple }
+      ].sort((a, b) => b.score - a.score)[0];
+      if (nonRedBest.score > 0.055 && !(isRaised && f.rRed > 0.035)) {
+        return nonRedBest.num;
+      }
       if (isRaised) {
         if (f.rRed > 0.035 && (f.rBlack > 0.012 || f.rRed > 0.065)) return "F";
         return "H";
@@ -2979,7 +2999,15 @@
             if (typeof grid[r][c] === "number") curRev++;
           }
         }
-        if (prevRev > 0 && ((curRev === 0 && reverted === prevRev) || (reverted >= 6 && reverted / prevRev > 0.45))) {
+        if (
+          prevRev > 0 &&
+          (
+            (curRev === 0 && reverted === prevRev) ||
+            (reverted >= 2 && reverted / prevRev > 0.55) ||
+            (reverted >= 6 && reverted / prevRev > 0.45) ||
+            (prevRev <= 2 && reverted === prevRev && curRev > 0)
+          )
+        ) {
           if (force || ++this.pendingResetCount >= 2) {
             isReset = true;
             this.stableValidGrid = null;
@@ -3004,6 +3032,11 @@
         }
       }
 
+      if (force) {
+        this.pendingGrid = null;
+        return { grid, healed };
+      }
+
       if (refPrev) {
         let revConflict = 0;
         for (let r = 0; r < rows; r++) {
@@ -3023,32 +3056,29 @@
         }
       }
 
-      for (let pass = 0; pass < 2; pass++) {
-        const fakeZeros = [];
-        for (let r = 0; r < rows; r++) {
-          for (let c = 0; c < cols; c++) {
-            if (grid[r][c] !== 0) continue;
-            if (refPrev && refPrev[r][c] === 0) continue;
-            let adjH = 0, adjF = 0, adjRev = 0;
-            for (let dr = -1; dr <= 1; dr++) {
-              for (let dc = -1; dc <= 1; dc++) {
-                if (!dr && !dc) continue;
-                const nr = r + dr, nc = c + dc;
-                if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
-                const nv = grid[nr][nc];
-                if (nv === "H") adjH++;
-                else if (nv === "F") adjF++;
-                else if (typeof nv === "number") adjRev++;
-              }
+      const fakeZeros = [];
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          if (grid[r][c] !== 0) continue;
+          if (refPrev && refPrev[r][c] === 0) continue;
+          let adjH = 0, adjF = 0, adjRev = 0;
+          for (let dr = -1; dr <= 1; dr++) {
+            for (let dc = -1; dc <= 1; dc++) {
+              if (!dr && !dc) continue;
+              const nr = r + dr, nc = c + dc;
+              if (nr < 0 || nr >= rows || nc < 0 || nc >= cols) continue;
+              const nv = grid[nr][nc];
+              if (nv === "H") adjH++;
+              else if (nv === "F") adjF++;
+              else if (typeof nv === "number") adjRev++;
             }
-            if (adjF > 0 || adjH >= 2 || (adjH === 1 && adjRev < 5)) fakeZeros.push([r, c]);
           }
+          if ((adjRev === 0 && (adjH >= 2 || adjF >= 1)) || (adjRev <= 1 && adjH >= 3)) fakeZeros.push([r, c]);
         }
-        if (!fakeZeros.length) break;
-        for (const [r, c] of fakeZeros) {
-          grid[r][c] = refPrev ? refPrev[r][c] : "H";
-          healed++;
-        }
+      }
+      for (const [r, c] of fakeZeros) {
+        grid[r][c] = refPrev ? refPrev[r][c] : "H";
+        healed++;
       }
 
       if (!force && refPrev && this.autoSync) {

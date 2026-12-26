@@ -680,6 +680,7 @@
             <!-- 顯示微調彈出面板（收起不佔畫面） -->
             <div id="ar-display-popover" class="ar-popover hidden">
               <div style="font-size:11.5px;font-weight:700;color:#38bdf8;">投影圖層顯示</div>
+              <label class="chk"><input id="ar-opt-hud" type="checkbox" checked /> 投影頂底數據與建議步數條</label>
               <label class="chk"><input id="ar-opt-tint" type="checkbox" checked /> 安全格(綠) / 必雷(紅) 著色</label>
               <label class="chk"><input id="ar-opt-prob" type="checkbox" /> 顯示未開格地雷機率 %</label>
               <label class="chk"><input id="ar-opt-rank" type="checkbox" checked /> 顯示 Top 1～10 推薦編號</label>
@@ -810,21 +811,29 @@
             </button>
           </div>
 
-          <div class="ar-kpi-grid">
+          <div class="ar-kpi-grid" style="grid-template-columns:repeat(2,minmax(0,1fr));">
             <div class="ar-kpi">
-              <div class="ar-kpi-lbl">預估勝率</div>
+              <div class="ar-kpi-lbl">即時進度</div>
+              <div id="ar-kpi-prog" class="ar-kpi-val" style="color:#38bdf8;">0%</div>
+              <div style="height:4px;background:#1e293b;border-radius:99px;overflow:hidden;margin:4px 4px 2px;">
+                <div id="ar-kpi-prog-bar" style="height:100%;width:0%;background:linear-gradient(90deg,#38bdf8,#4ade80);transition:width 0.2s;"></div>
+              </div>
+              <div id="ar-kpi-prog-sub" class="ar-kpi-sub">已開 0 / -- 安全格</div>
+            </div>
+            <div class="ar-kpi">
+              <div class="ar-kpi-lbl">即時勝率</div>
               <div id="ar-kpi-win" class="ar-kpi-val" style="color:#fbbf24;">--</div>
               <div id="ar-kpi-win-sub" class="ar-kpi-sub">2500局校準</div>
             </div>
             <div class="ar-kpi">
-              <div class="ar-kpi-lbl">盤面局勢</div>
-              <div id="ar-kpi-status" class="ar-kpi-val" style="color:#4ade80;font-size:13.5px;">待命中</div>
-              <div id="ar-kpi-safe-sub" class="ar-kpi-sub">剩雷 --</div>
+              <div class="ar-kpi-lbl">即時效率</div>
+              <div id="ar-kpi-eff" class="ar-kpi-val" style="color:#4ade80;">--</div>
+              <div id="ar-kpi-eff-sub" class="ar-kpi-sub">3BV 0 / 0 步</div>
             </div>
             <div class="ar-kpi">
-              <div class="ar-kpi-lbl">剩餘組合</div>
-              <div id="ar-kpi-sols" class="ar-kpi-val" style="color:#38bdf8;font-size:13px;">--</div>
-              <div id="ar-kpi-ms" class="ar-kpi-sub">-- ms</div>
+              <div class="ar-kpi-lbl">盤面局勢 / 組合</div>
+              <div id="ar-kpi-status" class="ar-kpi-val" style="color:#e2e8f0;font-size:13px;">待命中</div>
+              <div id="ar-kpi-sols" class="ar-kpi-sub">剩雷 -- ・ --</div>
             </div>
           </div>
 
@@ -1178,6 +1187,7 @@
         early5050: true,
         viewMode: "ar",
         opacity: 0.78,
+        optHud: true,
         optTint: true,
         optProb: false,
         optRank: true,
@@ -1201,6 +1211,8 @@
         pendingResetCount: 0,
         invalidStreak: 0,
         healedCellCount: 0,
+        trackedActions: 0,
+        trackedBaselineMidGame: false,
         lastAnomalies: new Set(),
         lastFitScore: 0,
         lastSig: "",
@@ -1357,6 +1369,8 @@
           this.pendingResetCount = 0;
           this.invalidStreak = 0;
           this.healedCellCount = 0;
+          this.trackedActions = 0;
+          this.trackedBaselineMidGame = false;
           this.lastValidResult = null;
           this.lastSig = "";
           const sp = $("ar-shield-pill");
@@ -2818,6 +2832,129 @@
           return { grid, healed, isReset, heldTransient: false };
         },
 
+        // 計算目前已翻開區域的精確 Solved 3BV（0 連通開空塊數 ＋ 不鄰近任何 0 的孤立數字格數）
+        computeObserved3BV(b) {
+          const W = b.width, H = b.height;
+          const seenZero = new Uint8Array(W * H);
+          const nearZero = new Uint8Array(W * H);
+          let openings = 0;
+          for (let y = 0; y < H; y++) {
+            for (let x = 0; x < W; x++) {
+              const t = b.getTileXY(x, y);
+              if (t.isCovered() || t.getValue() !== 0) continue;
+              const idx = y * W + x;
+              if (seenZero[idx]) continue;
+              openings++;
+              const q = [[x, y]];
+              seenZero[idx] = 1;
+              nearZero[idx] = 1;
+              while (q.length) {
+                const [cx, cy] = q.pop();
+                for (let dy = -1; dy <= 1; dy++) {
+                  for (let dx = -1; dx <= 1; dx++) {
+                    const nx = cx + dx, ny = cy + dy;
+                    if (nx < 0 || nx >= W || ny < 0 || ny >= H) continue;
+                    const ni = ny * W + nx;
+                    const nt = b.getTileXY(nx, ny);
+                    if (nt.isCovered()) continue;
+                    nearZero[ni] = 1;
+                    if (nt.getValue() === 0 && !seenZero[ni]) {
+                      seenZero[ni] = 1;
+                      q.push([nx, ny]);
+                    }
+                  }
+                }
+              }
+            }
+          }
+          let isolated = 0;
+          for (let y = 0; y < H; y++) {
+            for (let x = 0; x < W; x++) {
+              const t = b.getTileXY(x, y);
+              if (!t.isCovered() && t.getValue() > 0 && !nearZero[y * W + x]) isolated++;
+            }
+          }
+          return openings + isolated;
+        },
+
+        // 依前後幀盤面差異估算外部遊戲實際點擊數（插旗 +1、獨立開格／開空塊／雙鍵各 +1）
+        updateLiveActionTracker(prevGrid, newGrid, solved3BV, revealedCount, isReset) {
+          if (SimGame.active && SimGame.board) {
+            const g = typeof getGame === "function" ? getGame(SimGame.board.getID()) : null;
+            if (g) {
+              const s3 = SimGame.board.won ? Number(g.value3BV || 0) : Number(g.cleared3BV || 0);
+              const t3 = Number(g.value3BV || 0);
+              const act = Number(g.actions || 0);
+              const eff = act > 0 ? s3 / act : 0;
+              return { solved3BV: s3, total3BV: t3, actions: act, eff, exact: true };
+            }
+          }
+
+          if (isReset || !prevGrid || prevGrid.length !== newGrid.length || prevGrid[0].length !== newGrid[0].length) {
+            if (revealedCount === 0) {
+              this.trackedActions = 0;
+              this.trackedBaselineMidGame = false;
+            } else {
+              // 中途才開始分享畫面：以目前可見 3BV 作為起始基準步數
+              this.trackedActions = Math.max(1, solved3BV);
+              this.trackedBaselineMidGame = true;
+            }
+          } else {
+            const rows = newGrid.length, cols = newGrid[0].length;
+            let flagToggles = 0;
+            const newRev = [];
+            for (let r = 0; r < rows; r++) {
+              for (let c = 0; c < cols; c++) {
+                const pv = prevGrid[r][c], cv = newGrid[r][c];
+                if ((pv === "F") !== (cv === "F")) flagToggles++;
+                if ((pv === "H" || pv === "F") && typeof cv === "number") newRev.push([r, c]);
+              }
+            }
+            let clickEvents = 0;
+            if (newRev.length > 0) {
+              // 把 8 鄰連通或共用同一顆已開數字格（雙鍵 Chord）的新開格歸併成同一次點擊事件
+              const newSet = new Set(newRev.map(([r, c]) => `${r},${c}`));
+              const visited = new Set();
+              const shareChordWitness = (r1, c1, r2, c2) => {
+                if (Math.abs(r1 - r2) > 2 || Math.abs(c1 - c2) > 2) return false;
+                for (let dr = -1; dr <= 1; dr++) {
+                  for (let dc = -1; dc <= 1; dc++) {
+                    const wr = r1 + dr, wc = c1 + dc;
+                    if (wr < 0 || wr >= rows || wc < 0 || wc >= cols) continue;
+                    if (typeof prevGrid[wr][wc] === "number" && prevGrid[wr][wc] > 0) {
+                      if (Math.abs(wr - r2) <= 1 && Math.abs(wc - c2) <= 1) return true;
+                    }
+                  }
+                }
+                return false;
+              };
+              for (const [sr, sc] of newRev) {
+                const sk = `${sr},${sc}`;
+                if (visited.has(sk)) continue;
+                clickEvents++;
+                const stack = [[sr, sc]];
+                visited.add(sk);
+                while (stack.length) {
+                  const [cr, cc] = stack.pop();
+                  for (const [nr, nc] of newRev) {
+                    const nk = `${nr},${nc}`;
+                    if (visited.has(nk)) continue;
+                    if ((Math.abs(cr - nr) <= 1 && Math.abs(cc - nc) <= 1) || shareChordWitness(cr, cc, nr, nc)) {
+                      visited.add(nk);
+                      stack.push([nr, nc]);
+                    }
+                  }
+                }
+              }
+            }
+            this.trackedActions += flagToggles + clickEvents;
+          }
+
+          const act = this.trackedActions;
+          const eff = act > 0 ? solved3BV / act : 0;
+          return { solved3BV, total3BV: 0, actions: act, eff, exact: !this.trackedBaselineMidGame };
+        },
+
         async captureAndAnalyze(force = false) {
           if (!this.engineReady) return;
           const t0 = performance.now();
@@ -2836,12 +2973,15 @@
             rawGrid.push(row);
           }
 
+          const prevValidGridBefore = this.stableValidGrid;
           let grid = rawGrid;
           let healedCount = 0;
+          let isGameReset = false;
           if (this.mouseShield) {
             const hRes = this.healMouseInterference(rawGrid, force);
             grid = hRes.grid;
             healedCount = hRes.healed;
+            isGameReset = Boolean(hRes.isReset);
           } else {
             for (let r = 0; r < grid.length; r++) {
               for (let c = 0; c < grid[0].length; c++) if (grid[r][c] === "C") grid[r][c] = "H";
@@ -2927,6 +3067,25 @@
 
           if (res.valid) {
             this.invalidStreak = 0;
+            const totalSafeAll = Math.max(1, this.cols * this.rows - this.mines);
+            const revNow = res.boardSnapshot ? res.boardSnapshot.tiles.reduce((acc, t) => acc + (!t.isCovered() ? 1 : 0), 0) : 0;
+            const obs3BV = res.boardSnapshot ? this.computeObserved3BV(res.boardSnapshot) : 0;
+            const effStats = this.updateLiveActionTracker(prevValidGridBefore, grid, obs3BV, revNow, isGameReset);
+            res.revealedSafe = revNow;
+            res.totalSafe = totalSafeAll;
+            res.progressRatio = clamp(revNow / totalSafeAll, 0, 1);
+            res.progressText = `${(res.progressRatio * 100).toFixed(revNow === 0 ? 0 : 1)}%`;
+            res.solved3BV = effStats.solved3BV;
+            res.total3BV = effStats.total3BV;
+            res.actions = effStats.actions;
+            res.effRatio = effStats.eff;
+            res.effText = effStats.actions > 0 ? `${(effStats.eff * 100).toFixed(1)}%` : "開局待命";
+            res.effSub =
+              effStats.actions > 0
+                ? effStats.total3BV > 0
+                  ? `3BV ${effStats.solved3BV}/${effStats.total3BV}・${effStats.actions}步`
+                  : `3BV ${effStats.solved3BV} / ${effStats.actions}步`
+                : "尚無點擊";
             this.stableValidGrid = grid.map((r) => r.slice());
             this.lastValidResult = res;
             showShield(healedCount > 0 ? `🛡 已自動濾除滑鼠干擾 (${healedCount}格)` : null);
@@ -3088,28 +3247,35 @@
             return;
           }
 
-          // (B) 實景 AR 投影 或 純淨獨立盤面
+          // (B) 實景 AR 投影 或 純淨獨立盤面（內建 AR 頂部數據 HUD ＋ 底部建議步數 HUD，絕不遮擋任何格子！）
           const res = this.lastResult;
           const W = res ? res.width : this.cols;
           const H = res ? res.height : this.rows;
+          const showHud = Boolean(this.optHud && src && res);
+          const hudTopH = showHud ? (isPip ? 42 : 46) : 0;
+          const hudBotH = showHud ? (isPip ? 32 : 34) : 0;
           const showRuler = this.optRuler && !isPip;
           const padLeft = showRuler ? (H >= 100 ? 26 : 22) : 0;
-          const padTop = showRuler ? 18 : 0;
+          const padTop = hudTopH + (showRuler ? 18 : 0);
 
           let availW, availH;
           if (opts.fixedCssW && opts.fixedCssH) {
             availW = opts.fixedCssW; availH = opts.fixedCssH;
           } else {
             const wrap = canvas.parentElement;
-            availW = Math.max(260, (wrap ? wrap.clientWidth : 880) - (isPip ? 8 : 24));
-            availH = Math.max(200, (wrap ? wrap.clientHeight : 500) - (isPip ? 8 : 24));
+            availW = Math.max(280, (wrap ? wrap.clientWidth : 880) - (isPip ? 8 : 24));
+            availH = Math.max(220, (wrap ? wrap.clientHeight : 500) - (isPip ? 8 : 24));
           }
 
           let ts = !isPip && this.zoom > 0
             ? clamp(Math.round(this.zoom), 8, 56)
-            : clamp(Math.min(Math.floor((availW - padLeft) / W), Math.floor((availH - padTop) / H)), W > 50 ? 7 : 10, 52);
+            : clamp(Math.min(Math.floor((availW - padLeft) / W), Math.floor((availH - padTop - hudBotH) / H)), W > 50 ? 7 : 10, 52);
 
-          const cssW = padLeft + W * ts, cssH = padTop + H * ts;
+          const boardW = W * ts;
+          const boardH = H * ts;
+          const cssW = Math.max(showHud ? (isPip ? 420 : 540) : 0, padLeft + boardW);
+          const boardOffsetX = padLeft + Math.floor((cssW - padLeft - boardW) * 0.5);
+          const cssH = padTop + boardH + hudBotH;
           const dpr = opts.dpr || Math.min(2, window.devicePixelRatio || 1);
           if (!opts.fixedCssW) {
             const bw = Math.round(cssW * dpr), bh = Math.round(cssH * dpr);
@@ -3121,22 +3287,87 @@
           if (!opts.noClear) { ctx.fillStyle = "#050912"; ctx.fillRect(0, 0, cssW, cssH); }
 
           if (!isPip) {
-            this.stageGeom = { mode, padLeft, padTop, ts, W, H, cssW, cssH };
+            this.stageGeom = { mode, padLeft: boardOffsetX, padTop, ts, W, H, cssW, cssH };
             const zl = $("ar-zoom-lbl");
             if (zl) zl.textContent = this.zoom > 0 ? `${ts}px` : `自動(${ts}px)`;
           }
           if (!src) return;
 
+          // ── AR 頂部即時數據 HUD 條（即時進度＋進度條、即時勝率、即時效率、剩雷／安全）──
+          if (showHud) {
+            ctx.save();
+            const grad = ctx.createLinearGradient(0, 0, cssW, 0);
+            grad.addColorStop(0, "#0b1326");
+            grad.addColorStop(0.5, "#111e3a");
+            grad.addColorStop(1, "#0b1326");
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, cssW, hudTopH);
+            ctx.fillStyle = "rgba(56, 189, 248, 0.28)";
+            ctx.fillRect(0, hudTopH - 1, cssW, 1);
+
+            const progPct = res.progressText || "0%";
+            const progRatio = res.progressRatio || 0;
+            const progDetail = res.totalSafe ? `${res.revealedSafe || 0}/${res.totalSafe}` : "";
+            const winTxt = res.winRateText || "--";
+            const winTag = res.winRateExact ? "精確" : "校準";
+            const effTxt = res.effText || "開局待命";
+            const effSub = res.effSub || "";
+            const safeTxt = res.forced5050 ? `⚡50/50` : res.safeCount > 0 ? `安全 ${res.safeCount}` : `雷 ${res.bombsLeft}`;
+
+            const padX = 10;
+            const segW = (cssW - padX * 2) / 4;
+            const fLbl = isPip ? 9.5 : 10;
+            const fVal = isPip ? 12.5 : 13.5;
+
+            const drawHudSlot = (idx, label, val, valColor, sub, barRatio = -1) => {
+              const sx = padX + idx * segW;
+              if (idx > 0) {
+                ctx.fillStyle = "rgba(148, 163, 184, 0.16)";
+                ctx.fillRect(sx - 5, 7, 1, hudTopH - 14);
+              }
+              ctx.textAlign = "left";
+              ctx.textBaseline = "top";
+              ctx.fillStyle = "#94a3b8";
+              ctx.font = `600 ${fLbl}px system-ui, sans-serif`;
+              ctx.fillText(label, sx + 2, 5);
+
+              ctx.fillStyle = valColor;
+              ctx.font = `800 ${fVal}px system-ui, sans-serif`;
+              ctx.fillText(val, sx + 2, 18);
+
+              if (barRatio >= 0) {
+                const bx = sx + 2;
+                const by = hudTopH - 6;
+                const bw = Math.max(40, segW - 16);
+                ctx.fillStyle = "#1e293b";
+                ctx.fillRect(bx, by, bw, 3);
+                ctx.fillStyle = "#38bdf8";
+                ctx.fillRect(bx, by, Math.round(bw * clamp(barRatio, 0, 1)), 3);
+              } else if (sub && segW >= 118) {
+                const vw = ctx.measureText(val).width;
+                ctx.fillStyle = "#64748b";
+                ctx.font = `600 ${fLbl}px system-ui, sans-serif`;
+                ctx.fillText(sub, sx + 7 + vw, 20);
+              }
+            };
+
+            drawHudSlot(0, `即時進度 ${progDetail}`, progPct, "#38bdf8", "", progRatio);
+            drawHudSlot(1, `即時勝率 (${winTag})`, winTxt, "#fbbf24", "");
+            drawHudSlot(2, `即時效率`, effTxt, "#4ade80", effSub);
+            drawHudSlot(3, `局勢 / 剩餘組合`, `${safeTxt}`, res.forced5050 ? "#fb7185" : res.safeCount > 0 ? "#86efac" : "#e2e8f0", res.solutionsText || "");
+            ctx.restore();
+          }
+
           const p = this.getRoiPixels();
           if (mode === "ar") {
-            ctx.drawImage(src.el, p.fx, p.fy, p.fw, p.fh, padLeft, padTop, W * ts, H * ts);
+            ctx.drawImage(src.el, p.fx, p.fy, p.fw, p.fh, boardOffsetX, padTop, boardW, boardH);
           } else if (res && res.boardSnapshot) {
             const b = res.boardSnapshot;
             const numColors = { 1: "#2563eb", 2: "#16a34a", 3: "#dc2626", 4: "#312e81", 5: "#991b1b", 6: "#0d9488", 7: "#7e22ce", 8: "#475569" };
             for (let y = 0; y < H; y++) {
               for (let x = 0; x < W; x++) {
                 const tile = b.getTileXY(x, y);
-                const px = padLeft + x * ts, py = padTop + y * ts;
+                const px = boardOffsetX + x * ts, py = padTop + y * ts;
                 if (tile.isCovered()) {
                   ctx.fillStyle = tile.isFlagged() ? "#334155" : "#475569";
                   ctx.fillRect(px, py, ts, ts);
@@ -3173,7 +3404,9 @@
 
           if (showRuler) {
             ctx.save();
-            ctx.fillStyle = "#091020"; ctx.fillRect(0, 0, cssW, padTop); ctx.fillRect(0, 0, padLeft, cssH);
+            ctx.fillStyle = "#091020";
+            ctx.fillRect(0, hudTopH, cssW, 18);
+            ctx.fillRect(boardOffsetX - padLeft, hudTopH, padLeft, boardH + 18);
             const fx = this.hoverCell ? this.hoverCell.x : activeItem ? activeItem.x : -1;
             const fy = this.hoverCell ? this.hoverCell.y : activeItem ? activeItem.y : -1;
             ctx.font = `700 ${Math.min(11, Math.max(8, Math.floor(ts * 0.4)))}px ui-monospace, sans-serif`;
@@ -3182,12 +3415,12 @@
             for (let x = 0; x < W; x++) {
               if (x !== fx && x % xStep !== 0) continue;
               ctx.fillStyle = x === fx ? "#facc15" : "#64748b";
-              ctx.fillText(String(x), padLeft + (x + 0.5) * ts, padTop * 0.52);
+              ctx.fillText(String(x), boardOffsetX + (x + 0.5) * ts, hudTopH + 9);
             }
             for (let y = 0; y < H; y++) {
               if (y !== fy && y % xStep !== 0) continue;
               ctx.fillStyle = y === fy ? "#facc15" : "#64748b";
-              ctx.fillText(String(y), padLeft * 0.5, padTop + (y + 0.5) * ts);
+              ctx.fillText(String(y), boardOffsetX - padLeft * 0.5, padTop + (y + 0.5) * ts);
             }
             ctx.restore();
           }
@@ -3204,7 +3437,7 @@
           for (let y = 0; y < H; y++) {
             for (let x = 0; x < W; x++) {
               const tile = b.getTileXY(x, y);
-              const px = padLeft + x * ts, py = padTop + y * ts;
+              const px = boardOffsetX + x * ts, py = padTop + y * ts;
               const prob = res.tileProbs ? res.tileProbs[tile.index] : -1;
               const key = `${x},${y}`;
 
@@ -3286,13 +3519,76 @@
             ctx.strokeStyle = "#facc15";
             ctx.lineWidth = Math.max(2, ts * 0.09);
             ctx.setLineDash([5, 3]);
-            const x0 = padLeft + (activeItem.x + 0.5) * ts, y0 = padTop + (activeItem.y + 0.5) * ts;
+            const x0 = boardOffsetX + (activeItem.x + 0.5) * ts, y0 = padTop + (activeItem.y + 0.5) * ts;
             for (const ft of activeItem.flagTargets) {
-              ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(padLeft + (ft.x + 0.5) * ts, padTop + (ft.y + 0.5) * ts); ctx.stroke();
+              ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(boardOffsetX + (ft.x + 0.5) * ts, padTop + (ft.y + 0.5) * ts); ctx.stroke();
             }
             ctx.restore();
           }
           ctx.restore();
+
+          // ── AR 底部「建議步數 Top 1～3」快覽條 ──
+          if (showHud) {
+            const by = padTop + boardH;
+            ctx.save();
+            ctx.fillStyle = "#091020";
+            ctx.fillRect(0, by, cssW, hudBotH);
+            ctx.fillStyle = "rgba(148, 163, 184, 0.18)";
+            ctx.fillRect(0, by, cssW, 1);
+
+            const moves = (res.top10 || []).slice(0, cssW >= 680 ? 3 : 2);
+            if (!moves.length) {
+              ctx.fillStyle = "#94a3b8";
+              ctx.font = `600 ${isPip ? 11 : 12}px system-ui, sans-serif`;
+              ctx.textAlign = "left";
+              ctx.textBaseline = "middle";
+              ctx.fillText(`建議步數：${res.statusText || "等待分析"}`, 10, by + hudBotH / 2);
+            } else {
+              let curX = 10;
+              const cy = by + hudBotH / 2;
+              ctx.textBaseline = "middle";
+              ctx.textAlign = "left";
+              ctx.fillStyle = "#94a3b8";
+              ctx.font = `700 ${isPip ? 10.5 : 11}px system-ui, sans-serif`;
+              const hdr = "建議步數";
+              ctx.fillText(hdr, curX, cy);
+              curX += ctx.measureText(hdr).width + 10;
+
+              for (let i = 0; i < moves.length; i++) {
+                const mv = moves[i];
+                const badgeBg = mv.isForced5050 ? "#f43f5e" : mv.rank === 1 ? "#facc15" : mv.rank === 2 ? "#38bdf8" : "#4ade80";
+                const badgeFg = mv.isForced5050 ? "#ffffff" : "#020617";
+                const pctStr = `${(mv.safety1 * 100).toFixed(mv.safety1 === 1 ? 0 : 1)}%`;
+                const moveDesc =
+                  mv.action === "chord" && (mv.flagTargets || []).length
+                    ? `先插${mv.flagTargets.map((f) => `(${f.x},${f.y})`).join("")}➔雙鍵(${mv.x},${mv.y})`
+                    : `(${mv.x},${mv.y}) ${mv.actionText}`;
+                const fullTxt = `${moveDesc} ${pctStr}`;
+
+                ctx.font = `700 ${isPip ? 11 : 11.5}px system-ui, sans-serif`;
+                const tw = ctx.measureText(fullTxt).width;
+                if (i > 0 && curX + tw + 34 > cssW - 6) break;
+
+                // 排名圓形徽章
+                ctx.fillStyle = badgeBg;
+                ctx.beginPath();
+                ctx.arc(curX + 8, cy, 8, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = badgeFg;
+                ctx.font = `900 10px sans-serif`;
+                ctx.textAlign = "center";
+                ctx.fillText(String(mv.rank), curX + 8, cy + 0.5);
+
+                // 步數文字
+                ctx.textAlign = "left";
+                ctx.fillStyle = mv.isForced5050 ? "#fda4af" : mv.rank === 1 ? "#fef08a" : "#e2e8f0";
+                ctx.font = `${mv.rank === 1 ? "800" : "600"} ${isPip ? 11 : 11.5}px system-ui, sans-serif`;
+                ctx.fillText(fullTxt, curX + 20, cy + 0.5);
+                curX += 20 + tw + 16;
+              }
+            }
+            ctx.restore();
+          }
         },
 
         renderMainCanvas() {
@@ -3301,13 +3597,20 @@
 
         renderSidebar(res) {
           if (!res) return;
-          $("ar-kpi-win").textContent = res.winRateText || "--";
-          $("ar-kpi-win-sub").textContent = res.winRateExact ? "BFDA 精確值" : "2500局校準";
-          $("ar-kpi-status").textContent = res.statusText || "--";
-          $("ar-kpi-status").style.color = !res.valid ? "#f87171" : res.safeCount > 0 || res.isOpening ? "#4ade80" : "#fbbf24";
-          $("ar-kpi-safe-sub").textContent = `剩雷 ${res.bombsLeft}`;
-          $("ar-kpi-sols").textContent = res.solutionsText || "--";
-          $("ar-kpi-ms").textContent = res.elapsedMs !== undefined ? `${res.elapsedMs} ms` : "--";
+          if ($("ar-kpi-prog")) $("ar-kpi-prog").textContent = res.progressText || "0%";
+          if ($("ar-kpi-prog-bar")) $("ar-kpi-prog-bar").style.width = `${Math.round((res.progressRatio || 0) * 100)}%`;
+          if ($("ar-kpi-prog-sub")) $("ar-kpi-prog-sub").textContent = res.totalSafe ? `已開 ${res.revealedSafe || 0} / ${res.totalSafe} 安全格` : "待分析";
+          if ($("ar-kpi-win")) $("ar-kpi-win").textContent = res.winRateText || "--";
+          if ($("ar-kpi-win-sub")) $("ar-kpi-win-sub").textContent = res.winRateExact ? "BFDA 精確值" : "2500局校準";
+          if ($("ar-kpi-eff")) $("ar-kpi-eff").textContent = res.effText || "--";
+          if ($("ar-kpi-eff-sub")) $("ar-kpi-eff-sub").textContent = res.effSub || "尚無點擊";
+          if ($("ar-kpi-status")) {
+            $("ar-kpi-status").textContent = res.statusText || "--";
+            $("ar-kpi-status").style.color = !res.valid ? "#f87171" : res.safeCount > 0 || res.isOpening ? "#4ade80" : "#fbbf24";
+          }
+          if ($("ar-kpi-sols")) {
+            $("ar-kpi-sols").textContent = `剩雷 ${res.bombsLeft} ・ 組合 ${res.solutionsText || "--"}`;
+          }
 
           const f50 = res.forced5050;
           const bar = $("ar-5050-bar");
@@ -3375,7 +3678,7 @@
           }
           if (!("documentPictureInPicture" in window)) return this.openVideoPiP();
           try {
-            const pipWin = await window.documentPictureInPicture.requestWindow({ width: 700, height: 470 });
+            const pipWin = await window.documentPictureInPicture.requestWindow({ width: 780, height: 540 });
             this.pipWin = pipWin;
             pipWin.document.title = "JSM Pro AR — 置頂投影小窗";
             const style = pipWin.document.createElement("style");
@@ -3444,12 +3747,8 @@
           const c = this.pipStreamCanvas, ctx = c.getContext("2d");
           ctx.setTransform(1, 0, 0, 1, 0, 0);
           ctx.fillStyle = "#060a14"; ctx.fillRect(0, 0, c.width, c.height);
-          ctx.fillStyle = "#0f172a"; ctx.fillRect(0, 0, c.width, 38);
-          const res = this.lastResult, t1 = res && res.top10 && res.top10[0];
-          ctx.fillStyle = "#facc15"; ctx.font = "800 16px system-ui, sans-serif";
-          ctx.textAlign = "left"; ctx.textBaseline = "middle";
-          ctx.fillText(t1 ? `🎯 #1 (${t1.x},${t1.y}) ${t1.actionText}  |  勝率 ${res.winRateText}  |  ${res.statusText}` : "🎯 JSM Pro AR 置頂投影小窗", 12, 19);
-          this.drawBoardView(c, { isPip: true, fixedCssW: c.width - 16, fixedCssH: c.height - 48, offsetX: 8, offsetY: 44, dpr: 1, noClear: true });
+          // AR 畫布本身已內建頂部「進度/勝率/效率/剩雷」與底部「建議步數 Top 1~3」，直接全滿渲染至 PiP 串流畫布！
+          this.drawBoardView(c, { isPip: true, fixedCssW: c.width - 8, fixedCssH: c.height - 8, offsetX: 4, offsetY: 4, dpr: 1, noClear: true });
         },
 
         renderPipFrame() {
@@ -3458,7 +3757,9 @@
             const hud = this.pipWin.document.getElementById("pip-hud");
             if (hud) {
               const res = this.lastResult, t1 = res && res.top10 && res.top10[0];
-              hud.textContent = t1 ? `#1 (${t1.x},${t1.y}) ${t1.actionText}｜勝率 ${res.winRateText}｜${res.statusText}` : "🎯 JSM Pro AR 置頂投影";
+              hud.textContent = res && t1
+                ? `進度 ${res.progressText || "0%"}｜勝率 ${res.winRateText}｜效率 ${res.effText || "--"}｜#1 (${t1.x},${t1.y}) ${t1.actionText}`
+                : "🎯 JSM Pro AR 置頂投影";
             }
           }
           if (this.pipVideoActive) this.renderVideoPipCanvas();
@@ -3554,6 +3855,7 @@
             this.renderMainCanvas();
             this.renderPipFrame();
           });
+          $("ar-opt-hud").addEventListener("change", (e) => { this.optHud = e.target.checked; this.renderMainCanvas(); this.renderPipFrame(); });
           $("ar-opt-tint").addEventListener("change", (e) => { this.optTint = e.target.checked; this.renderMainCanvas(); this.renderPipFrame(); });
           $("ar-opt-prob").addEventListener("change", (e) => { this.optProb = e.target.checked; this.renderMainCanvas(); this.renderPipFrame(); });
           $("ar-opt-rank").addEventListener("change", (e) => { this.optRank = e.target.checked; this.renderMainCanvas(); this.renderPipFrame(); });

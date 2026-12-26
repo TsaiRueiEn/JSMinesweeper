@@ -2,7 +2,7 @@
   "use strict";
 
   // JSMinesweeper Pro Suite (GitHub Pages) | Version: 2026.12.23-2338
-  const SUITE_VERSION = "2026.12.26-0925";
+  const SUITE_VERSION = "2026.12.26-0928";
 
   // 支援熱更新：若頁面已載入舊版面板，先清理舊 DOM、事件與計時器再掛載新版
   try {
@@ -1589,9 +1589,9 @@
           const sr = rowCache.get(r);
           if (sr.contrast <= 0.4) continue;
 
-          // 同時防範 2 倍、3 倍、4 倍偶/奇諧波（例如 24×18 的 3 倍諧波 8×6 也會在中心避開格線！）
+          // 防範所有整數倍諧波（2×、3×、4×、5×、6×...，例如 100×100 的 5 倍奇諧波 20×20 也會剛好避開中心！）
           let harmonicPenalty = 1.0;
-          for (const m of [2, 3, 4]) {
+          for (let m = 2; c * m <= maxCols && r * m <= maxRows; m++) {
             const cm = colCache.get(c * m);
             const rm = rowCache.get(r * m);
             if (cm && rm && cm.contrast > sc.contrast * 0.55 && rm.contrast > sr.contrast * 0.55) {
@@ -2996,6 +2996,15 @@
       const secSafe = Util.clamp(f.secSafe || bestSafe, 0.05, bestSafe);
       const has5050 = f.has5050 ? 1 : 0;
       const cap = Util.clamp(secSafe * (has5050 && bestSafe > 0.99 ? 0.5 : 1.0), 0.05, 1.0);
+      // 超過校準訓練域（標準專家級 381 安全格／密度 ~22%）的超大高密度盤面（如 100×100×3000），
+      // 改用獨立區塊存活乘積平滑外推，避免線性回歸在 remSafe >> 500 時發散高估！
+      if (remSafe > 460 || remDensity > 0.28) {
+        const refDensity = Util.clamp(remDensity, 0.08, 0.45);
+        const unitBlockWR = Util.clamp(0.985 - Math.pow(refDensity / 0.20625, 2.3) * 0.43, 0.03, 0.99);
+        const blocks = Math.max(0.1, remSafe / 381);
+        const tailProb = Math.pow(unitBlockWR, Math.pow(blocks, 0.85));
+        return Util.clamp(cap * tailProb, 0.001, 0.999);
+      }
       const logSols = this.bigIntLog10(f.totalSols);
       const x = [
         1.0,
